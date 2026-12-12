@@ -45,6 +45,11 @@ REST_FRAMEWORK = {
     'DEFAULT_PERMISSION_CLASSES': (
         'rest_framework.permissions.IsAuthenticated',
     ),
+    # Catálogo público (spec catalogo-acceso-y-taxonomia R2): límite por IP mientras Django tenga puerto público.
+    # Ojo con BE-003: detrás del BFF todas las peticiones llegan desde el servidor de Next (una sola IP).
+    'DEFAULT_THROTTLE_RATES': {
+        'anon': env('CATALOG_ANON_THROTTLE', default='100/min'),
+    },
 }
 
 SIMPLE_JWT = {

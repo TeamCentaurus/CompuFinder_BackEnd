@@ -5,17 +5,26 @@ from django.utils import timezone
 
 class Company(models.Model):
     name = models.CharField(max_length= 100, unique=True)
+    # Slug estable para las URLs del front (B-64). Nullable: Airflow inserta solo `name` y el trigger de la
+    # migración 0003 lo completa en PostgreSQL. No cambia si cambia `name` (spec catalogo-acceso-y-taxonomia R6).
+    slug = models.SlugField(max_length=120, unique=True, null=True, blank=True)
     def __str__(self) -> str:
         return self.name
     
 class Brand(models.Model):
     name = models.CharField(max_length= 100, unique=True)
+    # Slug estable para las URLs del front (B-64). Nullable: Airflow inserta solo `name` y el trigger de la
+    # migración 0003 lo completa en PostgreSQL. No cambia si cambia `name` (spec catalogo-acceso-y-taxonomia R6).
+    slug = models.SlugField(max_length=120, unique=True, null=True, blank=True)
 
     def __str__(self):
         return f'{self.name}'
     
 class Category(models.Model):
     name = models.CharField(max_length= 100, unique=True)
+    # Slug estable para las URLs del front (B-64). Nullable: Airflow inserta solo `name` y el trigger de la
+    # migración 0003 lo completa en PostgreSQL. No cambia si cambia `name` (spec catalogo-acceso-y-taxonomia R6).
+    slug = models.SlugField(max_length=120, unique=True, null=True, blank=True)
 
     def __str__(self):
         return f'{self.name}'
@@ -34,6 +43,12 @@ class Product(models.Model):
     discount = models.DecimalField(decimal_places = 2, max_digits=10,null=True, blank=True)
     stock = models.IntegerField(null=True, blank=True)
     datetime_scraper = models.DateTimeField(null=True, blank=True)
+    # Modelo al que pertenece la oferta (spec producto-agrupado). Lo escribe `manage.py agrupar_productos` o el
+    # admin. Nullable y `group_locked` con default en la base: el upsert de Airflow no los envía ni los pisa.
+    group = models.ForeignKey('products.ProductGroup', null=True, blank=True, on_delete=models.SET_NULL,
+                              related_name='products')
+    # Corrección manual (R8): el comando no toca productos fijados.
+    group_locked = models.BooleanField(default=False, db_default=False)
 
     def __str__(self):
         return f'{self.name} | {self.category} | {self.brand} | {self.company}'
@@ -44,10 +59,39 @@ class Product(models.Model):
            models.Index(fields=['company'], name='product_company_index'),
            models.Index(fields=['brand'], name='product_brand_index'),
            models.Index(fields=['category'], name='product_category_index'),
-       ] 
+           # Último scrape de cada tienda para la vigencia (spec products-list-v2 R3)
+           models.Index(fields=['company', 'datetime_scraper'], name='product_company_scraper_index'),
+       ]
+       # Búsqueda (spec products-list-v2 R9, R10): índice GIN trigram sobre lower(products_unaccent(name)),
+       # creado con SQL en la migración 0004 (Django no expresa índices sobre funciones propias con opclass).
        # GinIndex(fields=['name'], name='product_name_trigram_index'), # habilitar en postgrest CREATE EXTENSION IF NOT EXISTS pg_trgm;
        # El índice trigram es especialmente útil cuando los usuarios buscan coincidencias parciales LIKE o ILIKE
     
+
+class ProductGroup(models.Model):
+    """
+    Un modelo vendido por varias tiendas (spec producto-agrupado). Cada oferta es un `Product` con `group` = este.
+    `mpn` es el código de fabricante normalizado; `null` en grupos creados a mano desde el admin.
+    """
+    mpn = models.CharField(max_length=80, unique=True, null=True, blank=True)
+    brand = models.ForeignKey('products.Brand', on_delete=models.PROTECT, related_name='groups')
+    category = models.ForeignKey('products.Category', on_delete=models.PROTECT, related_name='groups')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self):
+        return f'{self.mpn or f"manual-{self.pk}"} | {self.brand} | {self.category}'
+
+
+class OfferClick(models.Model):
+    """Salida a una tienda desde `/ir/[offerId]` (spec producto-agrupado R14). Sin datos personales."""
+    offer = models.ForeignKey('products.Product', on_delete=models.CASCADE, to_field='code', db_column='code',
+                              related_name='clicks')
+    company = models.ForeignKey('products.Company', on_delete=models.CASCADE, related_name='clicks')
+    clicked_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        indexes = [models.Index(fields=['offer', 'clicked_at'], name='offerclick_code_clicked_index')]
+
 
 class Stock(models.Model):
     code = models.ForeignKey('products.Product', on_delete=models.CASCADE, related_name='Stock', to_field='code', db_column='code', default='999999999')
@@ -77,4 +121,33 @@ class Price(models.Model):
         indexes = [
             models.Index(fields=['code'], name='price_code_index'),
             models.Index(fields=['datetime_scraper'], name='price_datetime_scraper_index'),
+            # Historial de un producto por rango y cálculo de estadísticas (spec estadisticas-precio §3)
+            models.Index(fields=['code', 'datetime_scraper'], name='price_code_datetime_index'),
         ]
+
+
+class PriceStats(models.Model):
+    """
+    Estadísticas de precio por producto, **en US$** (spec estadisticas-precio R1–R7 y enmienda §9b: la moneda
+    principal es el dólar, en la que la tienda fija el precio).
+
+    Lee la vista materializada `products_pricestats` (migraciones 0005 y 0007). Django no la gestiona: se recalcula
+    con `manage.py refrescar_estadisticas` (o el `REFRESH` que ejecute Airflow). Un producto insertado después del
+    último refresco no tiene fila (los campos llegan `null` a la API).
+    """
+    code = models.OneToOneField('products.Product', on_delete=models.DO_NOTHING, primary_key=True,
+                                to_field='code', db_column='code', related_name='stats')
+    price_min_90d_usd = models.DecimalField(decimal_places=2, max_digits=10, null=True)
+    price_max_90d_usd = models.DecimalField(decimal_places=2, max_digits=10, null=True)
+    price_avg_90d_usd = models.DecimalField(decimal_places=2, max_digits=10, null=True)
+    price_days_90d = models.IntegerField(null=True)
+    price_prev_day_usd = models.DecimalField(decimal_places=2, max_digits=10, null=True)
+    price_change_1d_usd = models.DecimalField(decimal_places=2, max_digits=10, null=True)
+    first_seen_at = models.DateTimeField(null=True)
+    # home-precios D1: último día (Lima) en que la tienda cambió el precio en US$; null si nunca cambió.
+    price_last_changed_at = models.DateField(null=True)
+    computed_at = models.DateTimeField()
+
+    class Meta:
+        managed = False
+        db_table = 'products_pricestats'
