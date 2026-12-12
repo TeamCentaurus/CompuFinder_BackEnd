@@ -1,0 +1,28 @@
+# Secretos: nunca dentro de la imagen (las variables llegan por docker compose)
+.env
+.env.*
+!.env.example
+scp-compufinder-*.json
+*.tfstate
+*.tfstate.*
+*.tfvars
+config/certbot/certs/
+
+# Entornos virtuales locales (el de la imagen lo crea `uv sync`)
+.venv/
+env/
+venv/
+
+# Basura de Python y del repo
+__pycache__/
+*.py[cod]
+.git/
+.gitignore
+
+# No hacen falta para correr la API
+.claude/
+docs/
+specs/
+terraform/
+CLAUDE.md
+TASK.md
