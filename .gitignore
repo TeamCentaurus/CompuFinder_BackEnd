@@ -181,6 +181,26 @@ terraform/terraform.tfstate
 terraform/terraform.tfstate.*
 terraform/crash.log
 terraform/*.tfvars
-scp-compufinder-4-953607d1c250.json
+# Claves de cuenta de servicio de GCP: cualquier versión, no solo la actual
+scp-compufinder-*.json
 
+# Variables de entorno: cualquier .env.* salvo la plantilla (.env ya está arriba)
+.env.*
+!.env.example
 
+# Certificados y llaves (Let's Encrypt y otros)
+config/certbot/certs/*
+!config/certbot/certs/.gitkeep
+*.pem
+*.key
+*.p12
+*.crt
+
+# Basura de Windows al copiar archivos a WSL
+*:Zone.Identifier
+
+# Configuración personal del IDE
+.vscode/
+
+# Claude Code: permisos personales (no se comparten)
+.claude/settings.local.json

@@ -1,18 +1,25 @@
-FROM python:3.10
+FROM python:3.14-slim
 
-ENV PYTHONUNBUFFERED 1
+# uv fijado a una versión: subirlo es un cambio explícito
+COPY --from=ghcr.io/astral-sh/uv:0.9.5 /uv /uvx /bin/
 
-RUN mkdir /Back_End_app
+ENV PYTHONUNBUFFERED=1 \
+    UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy \
+    UV_PYTHON_DOWNLOADS=never
 
 WORKDIR /Back_End_app
 
+# Primero solo las dependencias (capa cacheada mientras no cambie uv.lock)
+COPY pyproject.toml uv.lock .python-version ./
+RUN uv sync --locked --no-dev
+
+# Código de la app (lo excluido está en .dockerignore: secretos, venvs, docs)
 COPY . /Back_End_app
 
-# Copia el script al contenedor
+# El venv del proyecto primero en el PATH: `python`, `gunicorn` salen de .venv
+ENV PATH="/Back_End_app/.venv/bin:$PATH"
+
+# Copia el script al contenedor y le da permisos de ejecución
 COPY start-django.sh /usr/local/bin/start-django.sh
-
-# Establece permisos de ejecución
 RUN chmod +x /usr/local/bin/start-django.sh
-
-RUN pip install -r requirements.txt
-# RUN pip install --no-cache-dir -r requirements.txt

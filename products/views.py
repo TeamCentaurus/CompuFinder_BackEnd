@@ -1,43 +1,101 @@
-# from django.shortcuts import render
-# import json
-from rest_framework.exceptions import NotFound
+from datetime import datetime, time, timedelta
+from zoneinfo import ZoneInfo
+
+from django.db.models import Count, Max
+from django.db.models.functions import TruncDate
 from django_filters.rest_framework import DjangoFilterBackend
+from rest_framework.exceptions import NotFound
+from rest_framework.fields import DateTimeField
 from rest_framework.filters import OrderingFilter
 from rest_framework.generics import ListAPIView, RetrieveAPIView
 from rest_framework.pagination import LimitOffsetPagination
-# from django.shortcuts import get_object_or_404
-# from rest_framework.response import Response
-from .serializers import SerializerProduct, SerializerPrices, SerializerStocks
-from .models import Product, Price, Stock
-from .filters import ProductFilter, ProductNameFilter
-from rest_framework.permissions import IsAuthenticated
-# from rest_framework.authentication import TokenAuthentication
+from rest_framework.permissions import AllowAny
+from rest_framework.response import Response
+from rest_framework.throttling import AnonRateThrottle
+from rest_framework.views import APIView
 
-from jwt_auth.authentication import CookieJWTAuthentication
+from .catalog import SERIES_MAX_LIMIT, CatalogOrderingFilter, catalog_queryset, offer_ordering, price_series
+from .filters import CatalogFilter, ProductNameFilter
+from .models import Brand, Category, Company, OfferClick, Price, Product, Stock
+from .serializers import (
+    SerializerBrand,
+    SerializerCategory,
+    SerializerCompany,
+    SerializerDailyPrice,
+    SerializerOfferLink,
+    SerializerPriceRange,
+    SerializerProduct,
+    SerializerProductDetail,
+    SerializerProductV2,
+    SerializerStocks,
+)
 
-class ProductListView(ListAPIView):
+
+class PublicCatalogMixin:
     """
-    Filtrar la lista de productos segun los headers que se ingresen
-    """
-    # authentication_classes = [TokenAuthentication]
-    authentication_classes = [CookieJWTAuthentication] # Consumir el token de la cookie
-    permission_classes = [IsAuthenticated]
-    queryset = Product.objects.all()
-    serializer_class = SerializerProduct
-    pagination_class = LimitOffsetPagination
-    filter_backends = [DjangoFilterBackend, OrderingFilter]
-    filterset_class = ProductFilter
-    ordering_fields = ["price_usd"]
-    ordering = ["price_usd"]
+    Catálogo de solo lectura y sin login (spec catalogo-acceso-y-taxonomia, R1/R2, H-01 del contrato).
 
-class ProductDiscountListView(ListAPIView):
+    - Sin clases de autenticación: un token inválido o vencido se ignora en vez de dar 401 (E3).
+    - `AnonRateThrottle` con el límite `anon` de settings (`CATALOG_ANON_THROTTLE`, 100/min por IP).
+    """
+
+    authentication_classes = []
+    permission_classes = [AllowAny]
+    throttle_classes = [AnonRateThrottle]
+
+
+LIMA = ZoneInfo('America/Lima')
+
+
+def wants_series(request):
+    """home-precios R6: `include` acepta solo `series`; otros valores se ignoran."""
+    return 'series' in request.query_params.get('include', '').split(',')
+
+
+class CatalogPagination(LimitOffsetPagination):
+    """products-list-v2 R15: 24 por defecto, como mucho 100; con `include=series`, como mucho 24 (home-precios R5)."""
+    default_limit = 24
+    max_limit = 100
+
+    def get_limit(self, request):
+        limit = super().get_limit(request)
+        if limit is not None and wants_series(request):
+            return min(limit, SERIES_MAX_LIMIT)
+        return limit
+
+
+class ProductListView(PublicCatalogMixin, ListAPIView):
+    """
+    Catálogo v2 (spec products-list-v2): filtros por slug, precio, stock, descuento, búsqueda y `exclude`; orden por
+    precio, nombre, descuento, mayor baja y recientes. Solo productos vigentes salvo `include_stale=true`.
+    """
+    serializer_class = SerializerProductV2
+    pagination_class = CatalogPagination
+    filter_backends = [DjangoFilterBackend, CatalogOrderingFilter]
+    filterset_class = CatalogFilter
+
+    def get_queryset(self):
+        return catalog_queryset()
+
+    def list(self, request, *args, **kwargs):
+        queryset = self.filter_queryset(self.get_queryset())
+        page = self.paginate_queryset(queryset)
+        context = self.get_serializer_context()
+        if wants_series(request):
+            # home-precios R4, E9: una sola consulta para las series de toda la página.
+            context['series'] = price_series([product.code for product in page])
+        serializer = self.get_serializer_class()(page, many=True, context=context)
+        return self.get_paginated_response(serializer.data)
+
+
+class ProductDiscountListView(PublicCatalogMixin, ListAPIView):
     """
     Devuelve los productos que tienen algún tipo de descuento
     discount_status: True
     """
-    permission_classes = [IsAuthenticated]
     serializer_class = SerializerProduct
     pagination_class = LimitOffsetPagination
+
     def get_queryset(self):
         queryset = Product.objects.all()  # Por defecto, traer todos los productos
         discount_status = self.request.query_params.get('discount_status')  # Obtener el parámetro de la URL
@@ -48,76 +106,177 @@ class ProductDiscountListView(ListAPIView):
                 queryset = queryset.filter(discount_status=False)
 
         return queryset
-    
-class ProductNameListView(ListAPIView):
+
+
+class ProductNameListView(PublicCatalogMixin, ListAPIView):
     """
     Api para consulta parciales, busca texto contenido en la columna
     """
-    # authentication_classes = [TokenAuthentication]
-    authentication_classes = [CookieJWTAuthentication] # Consumir el token de la cookie
-    permission_classes = [IsAuthenticated]
     queryset = Product.objects.all()
     serializer_class = SerializerProduct
     pagination_class = LimitOffsetPagination
     filter_backends = [DjangoFilterBackend]
     filterset_class = ProductNameFilter
 
-class PriceListView(ListAPIView):
-    """
-    Api para consulta de los precios historicos de un producto unico (precio, dscuento)
-    """
-    # authentication_classes = [TokenAuthentication]
-    authentication_classes = [CookieJWTAuthentication] # Consumir el token de la cookie
-    permission_classes = [IsAuthenticated]
-    queryset = Price.objects.all()
-    serializer_class = SerializerPrices
-    pagination_class = LimitOffsetPagination
-    # filter_backends = [DjangoFilterBackend]
-    # filterset_class = PriceFilter
-    lookup_field = 'code_id'
 
-    # def get_queryset(self):
-    #     code = self.request.query_params.get('code', None)
-    #     if not code:
-    #         raise NotFound(detail="The 'code' parameter is required.")
-    #     queryset = Price.objects.filter(code=code)
-    #     if not queryset.exists():
-    #         raise NotFound(detail="No prices found for the provided 'code'.")
-    #     return queryset
+class PriceListView(PublicCatalogMixin, APIView):
+    """
+    Historial de precios de un producto, un punto por día de Lima (spec estadisticas-precio R10, R11).
 
-class StockListView(ListAPIView):
+    `?code=<code>&desde=AAAA-MM-DD&hasta=AAAA-MM-DD` (fechas opcionales, inclusivas). Sin paginar.
+    400 sin `code` o con fechas inválidas; 404 si el producto no existe; `[]` si no hay precios en el rango.
     """
-    Api para consulta de los precios historicos de un producto unico (precio, dscuento)
+
+    def get(self, request):
+        params = SerializerPriceRange(data=request.query_params)
+        params.is_valid(raise_exception=True)
+        code = params.validated_data['code']
+        if not Product.objects.filter(code=code).exists():
+            raise NotFound(detail="Product not found.")
+
+        queryset = Price.objects.filter(code_id=code, datetime_scraper__isnull=False)
+        # Filtro por instantes (usa el índice code + datetime_scraper); el día se calcula en hora de Lima (R1).
+        if desde := params.validated_data.get('desde'):
+            queryset = queryset.filter(datetime_scraper__gte=datetime.combine(desde, time.min, LIMA))
+        if hasta := params.validated_data.get('hasta'):
+            queryset = queryset.filter(
+                datetime_scraper__lt=datetime.combine(hasta + timedelta(days=1), time.min, LIMA))
+        # R2: un precio por día, la última fila del día.
+        daily = (
+            queryset.annotate(date=TruncDate('datetime_scraper', tzinfo=LIMA))
+            .order_by('date', '-datetime_scraper')
+            .distinct('date')
+            .values('date', 'price_pen', 'price_usd', 'discount')
+        )
+        return Response(SerializerDailyPrice(daily, many=True).data)
+
+
+class StockListView(PublicCatalogMixin, ListAPIView):
     """
-    # authentication_classes = [TokenAuthentication]
-    permission_classes = [IsAuthenticated]
+    Api para consulta del stock historico de un producto unico
+    """
     queryset = Stock.objects.all()
     serializer_class = SerializerStocks
     pagination_class = LimitOffsetPagination
-    filter_backends = [DjangoFilterBackend]
-    lookup_field = 'code_id'
 
-    # def get_queryset(self):
-    #     code = self.request.query_params.get('code', None)
-    #     if not code:
-    #         raise NotFound(detail="The 'code' parameter is required.")
-        
-    #     # Filtra por la clave foránea code_id de la tabla Price
-    #     queryset = Price.objects.filter(code_id=code)
-        
-    #     if not queryset.exists():
-    #         raise NotFound(detail="No prices found for the provided 'code'.")
-        
-    #     return queryset
+    def get_queryset(self):
+        code = self.request.query_params.get('code', None)
+        if not code:
+            raise NotFound(detail="The 'code' parameter is required.")
 
-class ProductDetailView(RetrieveAPIView):
+        # Filtra por la clave foránea code_id de la tabla Stock (BE-005: antes consultaba Price)
+        queryset = Stock.objects.filter(code_id=code).order_by("datetime_scraper")
+
+        if not queryset.exists():
+            raise NotFound(detail="No stock found for the provided 'code'.")
+
+        return queryset
+
+
+class ProductDetailView(PublicCatalogMixin, RetrieveAPIView):
     """
     Api para consulta de datos actuales asociado a un solo producto (no historico).
     """
-    # authentication_classes = [TokenAuthentication]
-    authentication_classes = [CookieJWTAuthentication] # Consumir el token de la cookie
-    permission_classes = [IsAuthenticated]
-    queryset = Product.objects.all()
-    serializer_class = SerializerProduct
+    serializer_class = SerializerProductDetail
     lookup_field = 'code'
-    
+
+    def get_queryset(self):
+        # Responde también para productos no vigentes (products-list-v2, E13).
+        return catalog_queryset()
+
+    def get_serializer_context(self):
+        context = super().get_serializer_context()
+        product = getattr(self, '_product', None)
+        if product is not None:
+            # producto-agrupado R10: todas las ofertas del grupo (incluida la propia), o solo la propia.
+            if product.group_id:
+                context['offers'] = list(
+                    catalog_queryset().filter(group_id=product.group_id).order_by(*offer_ordering()))
+            else:
+                context['offers'] = [product]
+        return context
+
+    def get_object(self):
+        self._product = super().get_object()
+        return self._product
+
+
+class TaxonomyListView(PublicCatalogMixin, ListAPIView):
+    """
+    Base de company-list, brand-list y category-list (spec catalogo-acceso-y-taxonomia R7, R8).
+
+    Lista simple sin paginar: `id`, `name`, `slug`, `product_count`. `product_count` cuenta todos los productos,
+    con o sin stock (D4), en la misma consulta. Orden por `name`/`product_count` (± ), por defecto `name`.
+    """
+    model = None
+    filter_backends = [OrderingFilter]
+    ordering_fields = ['name', 'product_count']
+    ordering = ['name']
+
+    def get_queryset(self):
+        # related_name de las FK de Product hacia Company/Brand/Category es 'Product'
+        return self.model.objects.annotate(product_count=Count('Product'))
+
+
+class ProductCompany(TaxonomyListView):
+    """
+    Api para consultar la lista de tiendas
+    """
+    model = Company
+    serializer_class = SerializerCompany
+
+
+class ProductBrand(TaxonomyListView):
+    """
+    Api para consultar la lista de marcas
+    """
+    model = Brand
+    serializer_class = SerializerBrand
+
+
+class ProductCategory(TaxonomyListView):
+    """
+    Api para consultar la lista de categorias
+    """
+    model = Category
+    serializer_class = SerializerCategory
+
+
+class ScrapeStatusView(PublicCatalogMixin, APIView):
+    """
+    Fecha y hora del último scrape (B-53; spec catalogo-acceso-y-taxonomia R9, D6).
+
+    `finished_at` = `datetime_scraper` más reciente de `products_price`, ISO 8601 en UTC, o `null` si no hay datos.
+    Cuando exista la tabla `scrape_run` (BE-051) pasa a leerla sin cambiar la respuesta.
+    """
+
+    def get(self, request):
+        latest = Price.objects.aggregate(latest=Max('datetime_scraper'))['latest']
+        finished_at = DateTimeField().to_representation(latest) if latest else None
+        return Response({'finished_at': finished_at})
+
+
+class OfferDetailView(PublicCatalogMixin, RetrieveAPIView):
+    """
+    `GET offers/<code>/`: URL de la tienda para `/ir/[offerId]` (spec producto-agrupado, B-51).
+    404 si la oferta no existe o no tiene `link` (B1, B2, D8).
+    """
+    serializer_class = SerializerOfferLink
+    lookup_field = 'code'
+
+    def get_queryset(self):
+        return Product.objects.select_related('company').filter(link__isnull=False).exclude(link='')
+
+
+class OfferClickView(PublicCatalogMixin, APIView):
+    """
+    `POST offers/<code>/click/`: cuenta una salida a la tienda (R14, B-52). Sin body, responde 204.
+    No guarda IP, user-agent ni cookies. Excepción aprobada a "catálogo solo GET" (D10).
+    """
+
+    def post(self, request, code):
+        product = Product.objects.filter(code=code).only('code', 'company_id').first()
+        if product is None:
+            raise NotFound(detail="Offer not found.")
+        OfferClick.objects.create(offer=product, company_id=product.company_id)
+        return Response(status=204)

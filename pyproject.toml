@@ -1,0 +1,22 @@
+[project]
+name = "compufinder-backend"
+version = "0.1.0"
+description = "API de CompuFinder (Django + DRF): comparador de precios de cómputo en Perú"
+readme = "readme.md"
+requires-python = ">=3.14,<3.15"
+# Rangos por versión mayor/menor; las versiones exactas quedan fijadas en uv.lock.
+# Subir versiones es una tarea propia: `uv lock --upgrade-package <paquete>` y revisar el diff de uv.lock.
+dependencies = [
+    "django>=5.2,<5.3",                      # LTS, soporte hasta abr-2028
+    "djangorestframework>=3.18,<3.19",
+    "django-filter>=26.2,<27",
+    "djangorestframework-simplejwt>=5.5,<5.6",
+    "django-cors-headers>=4.9,<5",
+    "django-environ>=0.14,<0.15",
+    "django-extensions>=4.1,<5",             # en INSTALLED_APPS (show_urls)
+    "psycopg2-binary>=2.9.11,<2.10",         # 2.9.11+ trae wheels para Python 3.14
+    "gunicorn>=27,<28",
+]
+
+[tool.uv]
+package = false  # es una app Django, no una librería instalable
