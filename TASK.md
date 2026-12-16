@@ -1,7 +1,7 @@
 # TASK.md — Backlog del backend
 
 > IDs `BE-0xx` (para no confundir con las `T-0xx` del front). Cada tarea dice qué **spec** cubre y qué filas
-> **B-xx** del contrato (`../CompuFinder_FrontEnd/docs/backend-requirements.md`) cierra.
+> **B-xx** del contrato (`../compufinder-workspace/docs/contrato-api.md`) cierra.
 > Estados: `[ ]` pendiente · `[~]` en progreso · `[x]` hecha · `[—]` cancelada. Cómo se actualiza: al final.
 
 ## 📍 Dónde quedamos (2026-12-10)
@@ -205,7 +205,7 @@ v2) → `producto-agrupado` (reusa la forma de oferta de v2).
     `.dockerignore` ya apuntan a uv/3.14, pero no se construyen ni se validan hasta entonces.
   - Falta: (1) base de datos local → **BE-008**; (2) `uv self update` (uv local 0.9.5) y luego
     `uv python upgrade 3.14` (instalado 3.14.0).
-  - Opcional: `ruff` como linter + hook de Claude (ver `../CompuFinder_FrontEnd/docs/claude-setup-backend.md` §5).
+  - Opcional: `ruff` como linter + hook de Claude (modelo: `.claude/hooks/lint-file.sh` del front).
   - Done when: `manage.py check` y `manage.py test` corren en local contra el Postgres local (BE-008).
   - Cerrada 2026-12-10 (pendiente de commit): `check` y `test` corren en local contra Postgres. Queda opcional `uv self update`.
 - [x] **BE-005** Bug: `stock/?code=` devuelve **precios**
@@ -247,4 +247,4 @@ v2) → `producto-agrupado` (reusa la forma de oferta de v2).
 1. Al empezar una tarea: `[ ]` → `[~]`.
 2. Al terminar: `[x]`, moverla a "Done" con fecha y hash del commit.
 3. Tarea nueva: siguiente ID libre del bloque.
-4. Al cerrar filas del contrato: completar Estado y Nombre real en `../CompuFinder_FrontEnd/docs/backend-requirements.md`.
+4. Al cerrar filas del contrato: completar Estado y Nombre real en `../compufinder-workspace/docs/contrato-api.md`.
