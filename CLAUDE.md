@@ -1,60 +1,52 @@
+> **Contexto global de CompuFinder** (arquitectura, contratos, glosario, ADRs, specs, agent teams y flujo de git):
+> `../compufinder-workspace/CLAUDE.md`. Aquí solo va lo específico de este repo.
+
 # CompuFinder Backend
 
-API de CompuFinder, comparador público de precios de cómputo en Perú. **Airflow** (`../CompuFinder_scraping`)
-scrapea tiendas a diario y escribe **directo en las tablas de Django** (`products_*`) → **este repo (Django + DRF)**
-expone la API → el **frontend Next.js** (`../CompuFinder_FrontEnd`) la consume desde su servidor (patrón BFF).
-El catálogo es público; login y reseñas son post-MVP.
+Dueño del **esquema** `products_*` (migraciones Django) y de la **API** REST que consume el frontend por la red
+interna (BFF). El scraper (`../pc-scraper-workspace`) escribe las tablas con SQL; hoy todavía lo hace el Airflow viejo
+(`../CompuFinder_scraping`) hasta que el scraper nuevo cargue (ADR 0006).
 
 ## Dónde está cada cosa
 
 | Archivo | Para qué | Cuándo leerlo |
 | ------- | -------- | ------------- |
-| `RETOMAR.md` | Foto del estado al cerrar la última sesión: qué quedó sin commitear y qué sigue | Al empezar una sesión |
-| `TASK.md` | Backlog con IDs (`BE-0xx`), estado, spec y criterio "Done when" | Siempre, antes de empezar una tarea |
-| `specs/` | Specs por feature: contrato, reglas, escenarios verificables (`_plantilla.md`) | Antes de implementar o testear |
-| `../CompuFinder_FrontEnd/docs/backend-requirements.md` | **Contrato con el front:** filas B-01…B-86 con Estado y Nombre real | Antes de tocar un endpoint, filtro o campo |
-| `../CompuFinder_FrontEnd/docs/frontend-architecture.md` | Por qué el front pide lo que pide (BFF, caché, webhook, `/ir/[offerId]`) | Si una fila B-xx no se entiende |
-| `docs/infraestructura.md` | VM, Docker, nginx, PostgreSQL, Terraform, red y secretos: estado actual y objetivo | Antes de tocar deploy, red, settings o seguridad |
-| `.claude/rules/` | Reglas de código por tema | Se cargan solas |
-| `.claude/agents/`, `.claude/skills/` | Subagentes (`implementer`, `reviewer`) y `/task BE-0xx` | — |
-
-## Spec-driven development (misma metodología que el front)
-
-- **No se implementa una feature sin una spec `aprobada` en `specs/`.** Cada tarea de `TASK.md` dice qué spec cubre.
-  Las tareas sin comportamiento (tooling, docs, limpieza) no necesitan spec.
-- **La IA redacta, el dueño aprueba.** Claude escribe el borrador desde el contrato B-xx y el código, marca con `❓`
-  lo que no está decidido (con una recomendación) y nunca inventa reglas. Solo el dueño cambia el estado a `aprobada`.
-- **Los tests salen de la spec, no del código:** cada escenario (`E*`) y caso borde (`B*`) tiene un test que cita su ID.
-- Si al implementar aparece un caso no cubierto: se detiene, se agrega como `❓` a la spec y se pregunta.
-- Orden de verdad: **contrato B-xx del front > spec > código.** Si el backend no puede cumplir una fila tal cual,
-  se anota en la spec como `❓` y se actualiza la fila (Estado / Nombre real) al cerrar.
+| `RETOMAR.md` | Foto del estado al cerrar la última sesión | Al empezar una sesión |
+| `TASK.md` | Backlog con IDs (`BE-0xx`), estado, spec y "Done when" | Antes de empezar una tarea |
+| `../compufinder-workspace/specs/backend/` | Specs de este repo (plantilla incluida) | Antes de implementar o testear |
+| `../compufinder-workspace/docs/contrato-api.md` | **Contrato con el front:** filas B-01…B-86 con Estado y Nombre real | Antes de tocar un endpoint, filtro o campo |
+| `../compufinder-workspace/docs/contrato-scraper.md` | Qué escribe el scraper en `products_*` | Antes de tocar el modelo |
+| `docs/infraestructura.md` | VM, Docker, nginx, PostgreSQL, red y secretos (describe GCP: obsoleto, ver ADR 0011) | Antes de tocar deploy o seguridad |
+| `.claude/rules/` | Reglas de código por tema (`django`, `api-contract`, `security`) | Se cargan solas |
+| `.claude/agents/`, `.claude/skills/` | `backend-implementer`, `backend-reviewer` y `/task BE-0xx` | — |
 
 ## Stack
 
 - **Python 3.14** (`.python-version`; imagen `python:3.14-slim`), **Django 5.2 LTS**, **DRF 3.18**,
   `django-filter` 26, SimpleJWT 5.5, `django-environ`, PostgreSQL (`psycopg2-binary`), gunicorn, nginx, certbot.
 - Settings por entorno: `settings/base.py`, `dev.py`, `prod.py`; `manage.py` usa `settings.dev`.
-- Apps: `products` (catálogo: `Company`, `Brand`, `Category`, `Product`, `Price`, `Stock`), `jwt_auth` (registro y
-  tokens), `google_auth` (vacía).
-- **Dependencias con uv:** rangos en `pyproject.toml`, versiones exactas en `uv.lock` (ambos en git). No hay
-  `requirements.txt`. `uv sync` crea/actualiza `.venv/` (ignorado por git) y `uv run …` lo usa: no hace falta
-  activarlo. Python lo instala uv (`uv python install 3.14`), **no** el del sistema (Ubuntu sigue con su 3.12).
-  - Agregar una librería: `uv add <paquete>` (de desarrollo: `uv add --dev <paquete>`). Nunca `pip install`.
-  - Subir versiones es una tarea propia, nunca mezclada con una feature: `uv lock --upgrade-package <paquete>` y
-    revisar el diff de `uv.lock`.
+- Apps: `products` (catálogo: `Company`, `Brand`, `Category`, `Product`, `Price`, `Stock`, `ProductGroup`,
+  `OfferClick`, `PriceStats`), `jwt_auth` (registro y tokens), `google_auth` (vacía).
+- **Dependencias con uv:** rangos en `pyproject.toml`, versiones exactas en `uv.lock` (ambos en git). `uv sync` crea
+  `.venv/`; `uv run …` lo usa. Python lo instala uv (`uv python install 3.14`), no el del sistema.
+  - Agregar una librería: `uv add <paquete>` (dev: `uv add --dev`). Nunca `pip install`.
+  - Subir versiones es una tarea propia: `uv lock --upgrade-package <paquete>` y revisar el diff de `uv.lock`.
 
-⚠️ **Las tablas las escribe Airflow con SQL crudo** (`INSERT` con solo las columnas que conoce). Toda columna nueva
-en `products_*` debe tener default en la base de datos o ser nullable, o se rompe el scrape. Ver
-`.claude/rules/django.md`.
+⚠️ **El scraper escribe con SQL, sin el ORM:** toda columna nueva en `products_*` debe tener default en la base o ser
+nullable (`.claude/rules/django.md`).
 
 ## Comandos
 
 ```bash
+uv sync
 uv run python manage.py check                              # validar proyecto
 uv run python manage.py test                               # tests
 uv run python manage.py makemigrations --check --dry-run   # ¿faltan migraciones?
 uv run python manage.py showmigrations                     # estado de migraciones
-docker compose up -d                                        # django_app + nginx (ver docs/infraestructura.md)
+uv run python manage.py runserver 127.0.0.1:8000           # API local (en WSL)
+uv run python manage.py refrescar_estadisticas             # después de cargar datos
+uv run python manage.py agrupar_productos [--dry-run]      # después de cargar datos
+docker compose up -d                                       # django_app + nginx (ver docs/infraestructura.md)
 ```
 
 **Antes de dar una tarea por terminada:** `check`, `test` y `makemigrations --check --dry-run` sin errores, y la
@@ -66,18 +58,12 @@ Lista en `.env.example` (`SECRET_KEY`, `DB_*`, `HOST`, `PORT`, `ALLOWED_HOSTS`, 
 `SERVER_NAME`, `DOMAIN`, `EMAIL`, …). **Nunca leer, imprimir ni commitear `.env`**, la clave de cuenta de servicio
 de GCP (`scp-compufinder-*.json`) ni el estado de Terraform (`*.tfstate`, `*.tfvars`).
 
-## Flujo de trabajo
+## Reglas de este repo
 
-- Ramas: `main`, `dev`, `stageApi` (actual). Un commit por **bloque de trabajo** revisable; el mensaje lista los IDs
-  (`BE-003: …`).
-- Al empezar/terminar una tarea, actualizar su estado en `TASK.md`.
-- **Los commits y pushes los hace el dueño, nunca Claude.** Claude no ejecuta `git add`, `commit`, `push`, `rebase`,
-  `reset`, `stash`, `merge` ni nada que cambie el historial o el staging. Git de solo lectura sí.
-  Cuando convenga commitear, Claude **sugiere**:
-  1. **Sustento:** qué tarea cierra y por qué esos archivos van juntos (y cuáles quedan fuera).
-  2. **Comandos listos**, con archivos explícitos (nunca `git add .` ni `-A`).
-  3. Commits separados si hay cambios sin relación.
-  4. Antes de sugerir: `git status --short` y `git log --oneline -10` en ese momento.
 - **Migraciones:** Claude las genera y las revisa, pero **no ejecuta `migrate`** sin preguntar (toca la base).
-- El dueño viene de data engineering (Python/Django/Airflow): en este repo se habla técnico de backend; los
-  conceptos del front (caché de Next, Server Components) con analogías.
+- Montos `DecimalField` (también en serializers), fechas con zona; Lima solo para calcular "días".
+
+## Git
+
+Rama corta desde `main` y PR (ADR 0015). Claude commitea solo con aprobación explícita del dueño, con archivos
+explícitos y los IDs en el mensaje (`BE-031: …`); el push y el PR los hace el lead desde el repo meta.

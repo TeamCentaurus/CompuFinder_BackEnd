@@ -1,5 +1,10 @@
 # Infraestructura del backend
 
+> ⚠️ **Obsoleto en lo que respecta a GCP y Terraform** (2026-12-16): el deploy pasa a `docker compose` en local y
+> después a AWS (ADR 0011 en `../compufinder-workspace/docs/adr/`). Siguen vigentes los objetivos de red y seguridad
+> (§3–§6: Django sin puerto público, sin CORS, admin por túnel). Donde dice Airflow, el objetivo es el scraper nuevo
+> con cron (ADR 0014).
+
 > Estado actual y objetivo de la infraestructura de CompuFinder del lado del backend. Escrito el 2026-12-10 desde
 > el código de `stageApi` (`docker-compose*.yaml`, `Dockerfile*`, `start-*.sh`, `config/`, `settings/`) y la
 > versión **commiteada** de `terraform/` (`main.tf`, `variables.tf`, `init_vm.sh`). Los cambios locales sin
