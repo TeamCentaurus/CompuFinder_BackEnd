@@ -12,6 +12,7 @@ class ProductNameFilter(filters.FilterSet):
 # Catálogo v2 (spec products-list-v2 R6–R9, R14; parámetros en §3)
 # ---------------------------------------------------------------------------------------------------------------
 
+from django.conf import settings
 from django.db.models import Q
 
 from .catalog import normalize_query, search_text, similarity
@@ -32,6 +33,8 @@ class CatalogFilter(filters.FilterSet):
     # Moneda principal US$ (products-list-v2 §9b, C2)
     price_usd__gte = filters.NumberFilter(field_name='price_usd', lookup_expr='gte')
     price_usd__lte = filters.NumberFilter(field_name='price_usd', lookup_expr='lte')
+    # moneda-usd R8 (B-88): "Bajaron hoy" = vigentes con baja de al menos PRICE_DROP_MIN_PCT % vs. ayer.
+    price_drop = filters.ChoiceFilter(choices=TRUE_FALSE, method='filter_price_drop')
     at_min_90d = filters.ChoiceFilter(choices=TRUE_FALSE, method='filter_at_min_90d')  # home-precios R2
     # ChoiceFilter y no BooleanFilter: un valor inválido (`in_stock=talvez`) debe dar 400 (B8), no ignorarse.
     in_stock = filters.ChoiceFilter(choices=TRUE_FALSE, method='filter_in_stock')
@@ -46,6 +49,10 @@ class CatalogFilter(filters.FilterSet):
 
     def filter_in_stock(self, queryset, name, value):
         return queryset.filter(in_stock=(value == 'true'))
+
+    def filter_price_drop(self, queryset, name, value):
+        dropped = Q(is_current=True, stats__price_change_1d_pct__lte=-settings.PRICE_DROP_MIN_PCT)
+        return queryset.filter(dropped) if value == 'true' else queryset.exclude(dropped)
 
     def filter_at_min_90d(self, queryset, name, value):
         return queryset.filter(at_min_90d=(value == 'true'))

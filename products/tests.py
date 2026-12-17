@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal
 
 from django.contrib.auth.models import User
@@ -69,6 +69,13 @@ from django.core.cache import cache
 from django.db import connection
 from django.db.migrations.executor import MigrationExecutor
 from django.test import TransactionTestCase
+
+
+OFFER_STATS_FIELDS = [
+    "stats_currency", "price_min_90d_usd", "price_max_90d_usd", "price_avg_90d_usd", "price_min_90d_pen",
+    "price_max_90d_pen", "price_avg_90d_pen", "price_days_90d", "price_change_1d_usd", "price_change_1d_pen",
+    "price_change_1d_pct", "price_last_changed_at", "at_min_90d",
+]
 
 
 def make_product(code, company, brand, category):
@@ -184,7 +191,9 @@ class TaxonomiaListasTests(PublicCatalogTestCase):
         ]:
             with self.subTest(endpoint=name):
                 row = dict(self.client.get(reverse(name)).data[0])
-                self.assertEqual(set(row), {"id", "name", "slug", "product_count"})
+                # moneda-usd: solo la tienda trae su moneda base (B-06)
+                extra = {"price_base_currency"} if name == "company-list" else set()
+                self.assertEqual(set(row), {"id", "name", "slug", "product_count"} | extra)
                 self.assertEqual({k: row[k] for k in expected}, expected)
 
     def test_e5_ordering_por_product_count_descendente(self):
@@ -336,7 +345,7 @@ class SlugMigrationTests(TransactionTestCase):
 
 from io import StringIO
 
-from django.core.management import call_command
+from django.core.management import CommandError, call_command
 
 LAST_SCRAPE = datetime(2025, 1, 20, 5, 0, tzinfo=timezone.utc)  # 00:00 en Lima
 
@@ -391,7 +400,7 @@ class ProductsListV2Tests(CatalogV2TestCase):
         item = response.data["results"][0]
         self.assertEqual(item["category"], {"name": "Tarjeta de Video", "slug": "tarjeta-de-video"})
         self.assertEqual(item["brand"], {"name": "ASUS", "slug": "asus"})
-        self.assertEqual(item["company"], {"name": "Tienda A", "slug": "tienda-a"})
+        self.assertEqual(item["company"], {"name": "Tienda A", "slug": "tienda-a", "price_base_currency": "USD"})
 
     def test_e3_varias_marcas_separadas_por_coma(self):
         self.product("A", brand=self.asus)
@@ -741,7 +750,7 @@ class PricesRangoTests(PriceStatsTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual([(row["date"], row["price_usd"]) for row in response.data],
                          [("2024-11-01", "101.00"), ("2024-11-02", "102.00")])
-        self.assertEqual(set(response.data[0]), {"date", "price_pen", "price_usd", "discount"})
+        self.assertEqual(set(response.data[0]), {"date", "price_pen", "price_usd", "price_usd_source", "fx_rate", "discount"})
 
     def test_e8b_sin_fechas_todo_el_historial_y_un_punto_por_dia(self):
         self.prices(self.p, (lima(19), "100"), (lima(20, 0, 5), "99"), (lima(20, 0, 30), "98"))
@@ -946,11 +955,11 @@ class OfertasApiTests(ProductoAgrupadoTestCase):
         self.assertEqual(data["stores_with_stock"], 1)
         self.assertEqual(data["canonical_code"], "C1")
         offer = data["offers"][0]
-        self.assertEqual(offer["company"], {"name": "Impacto", "slug": "impacto"})
+        self.assertEqual(offer["company"], {"name": "Impacto", "slug": "impacto", "price_base_currency": "USD"})
         self.assertEqual(offer["price_pen"], "2827.20")
         self.assertEqual(set(offer), {"offer_id", "company", "price_pen", "price_usd", "price_pen_source",
-                                      "price_usd_source", "in_stock", "stock", "is_current", "offer_url",
-                                      "datetime_scraper"})
+                                      "price_usd_source", "fx_rate", "fx_date", "in_stock", "stock", "is_current",
+                                      "offer_url", "datetime_scraper", *OFFER_STATS_FIELDS})
 
     def test_e7_producto_sin_grupo(self):
         self.product("P1")
@@ -1045,7 +1054,7 @@ class AdminCorreccionManualTests(ProductoAgrupadoTestCase):
                 ["code", "name", "link", "image", "price_usd", "price_pen", "discount", "stock"]}
         form.update({"company": self.cyc.pk, "brand": self.wd.pk, "category": self.ssd.pk, "group": group.pk,
                      "datetime_scraper_0": "2025-01-20", "datetime_scraper_1": "05:00:00",
-                     "discount_status": "unknown"})
+                     "discount_status": "unknown", "price_usd_source": "store"})
 
         response = self.client.post(url, form)
 
@@ -1132,7 +1141,7 @@ class HomePreciosTests(PriceStatsTestCase):
         series = self.list(include="series").data["results"][0]["price_series_30d"]
 
         self.assertEqual(len(series), 30)
-        self.assertEqual(series[0], {"date": "2024-12-22", "price_usd": "100.00"})
+        self.assertEqual(series[0], {"date": "2024-12-22", "price_usd": "100.00", "price_pen": "380.00"})
         self.assertEqual(series[-1]["date"], "2025-01-20")
 
     def test_e7_serie_un_punto_por_dia(self):
@@ -1141,7 +1150,7 @@ class HomePreciosTests(PriceStatsTestCase):
 
         series = self.list(include="series").data["results"][0]["price_series_30d"]
 
-        self.assertEqual(series, [{"date": "2025-01-20", "price_usd": "95.00"}])
+        self.assertEqual(series, [{"date": "2025-01-20", "price_usd": "95.00", "price_pen": "361.00"}])
 
     def test_e8_tope_de_24_con_serie(self):
         Product.objects.bulk_create([
@@ -1217,3 +1226,345 @@ class HomePreciosTests(PriceStatsTestCase):
         self.assertEqual(self.codes(self.list(price_usd__gte="200")), ["CARO"])
         self.assertEqual(self.codes(self.list()), ["BARATO", "CARO"])  # orden por defecto price_usd
         self.assertEqual(self.codes(self.list(ordering="-price_usd")), ["CARO", "BARATO"])
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Spec specs/moneda-usd.md (BE-060 a BE-063): moneda base por tienda, origen del US$ y estadísticas en moneda base
+# ---------------------------------------------------------------------------------------------------------------
+
+import importlib
+
+from django.db import IntegrityError, transaction
+from django.test.utils import CaptureQueriesContext
+
+from products.models import ExchangeRate
+
+
+class MonedaUsdTestCase(PriceStatsTestCase):
+    """Tiendas del §3 de la spec: CGS e Impacto fijan el precio en S/; Computer Shopper y MemoryKings, en US$."""
+
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        cls.cgs = Company.objects.create(name="CGS Computer", price_base_currency="PEN")
+        cls.impacto = Company.objects.create(name="Impacto", price_base_currency="PEN")
+        cls.shopper = Company.objects.create(name="Computer Shopper")
+        cls.memory = Company.objects.create(name="MemoryKings")
+
+    def offer(self, code, company, usd, pen, *, source="store", fx_rate=None, fx_date=None, **kwargs):
+        """Producto vigente con montos explícitos (la tienda decide cuál es la moneda base)."""
+        product = Product.objects.create(
+            code=code, name=f"Producto {code}", company=company, brand=self.asus, category=self.gpu,
+            price_usd=Decimal(usd), price_pen=Decimal(pen), price_usd_source=source, fx_rate=fx_rate, fx_date=fx_date,
+            stock=5, datetime_scraper=LAST_SCRAPE, link="https://tienda/x", **kwargs)
+        return product
+
+    def history(self, product, *rows):
+        """rows: (día de enero 2025, US$, S/)."""
+        for day, usd, pen in rows:
+            Price.objects.create(code=product, price_usd=Decimal(usd), price_pen=Decimal(pen),
+                                 datetime_scraper=lima(day))
+
+
+class Be060EsquemaTests(MonedaUsdTestCase):
+    def test_b4_fila_insertada_sin_las_columnas_nuevas_queda_store_y_sin_tc(self):
+        # El scraper escribe con SQL y no conoce las columnas nuevas (ADR 0006): los defaults vienen de la base.
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "INSERT INTO products_product (code, company_id, brand_id, category_id, price_usd, price_pen, "
+                "group_locked) VALUES ('SQL1', %s, %s, %s, 10, 37, false)",
+                [self.shopper.pk, self.asus.pk, self.gpu.pk])
+            cursor.execute("INSERT INTO products_price (code, price_usd, price_pen) VALUES ('SQL1', 10, 37)")
+            cursor.execute("INSERT INTO products_company (name) VALUES ('Tienda SQL')")
+        product = Product.objects.get(code="SQL1")
+        price = Price.objects.get(code_id="SQL1")
+
+        for row in (product, price):
+            self.assertEqual((row.price_usd_source, row.fx_rate, row.fx_date), ("store", None, None))
+        self.assertEqual(Company.objects.get(name="Tienda SQL").price_base_currency, "USD")
+
+    def test_b1_fx_sin_tipo_de_cambio_lo_rechaza_la_base(self):
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            self.offer("FX0", self.cgs, "10", "37.5", source="fx")
+        product = self.offer("FX1", self.cgs, "10", "37.5")
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            Price.objects.create(code=product, price_usd=10, price_pen=Decimal("37.5"), price_usd_source="fx",
+                                 datetime_scraper=LAST_SCRAPE)
+
+    def test_b1_fx_con_tipo_de_cambio_se_guarda(self):
+        product = self.offer("FX2", self.cgs, "279.85", "1050.00", source="fx", fx_rate=Decimal("3.7520"),
+                             fx_date=date(2026, 12, 16))
+        product.refresh_from_db()
+
+        self.assertEqual((product.price_usd_source, product.fx_rate, product.fx_date),
+                         ("fx", Decimal("3.7520"), date(2026, 12, 16)))
+
+    def test_fuente_fuera_de_store_fx_la_rechaza_la_base(self):
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            self.offer("BAD", self.shopper, "10", "37", source="otra")
+
+    def test_moneda_base_fuera_de_usd_pen_la_rechaza_la_base(self):
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            Company.objects.create(name="Mala", price_base_currency="EUR")
+
+    def test_sembrar_tiendas_crea_y_corrige_la_moneda_base_e_es_idempotente(self):
+        Company.objects.filter(name="Impacto").update(price_base_currency="USD")  # tienda creada por el scraper
+
+        for _ in range(2):
+            call_command("sembrar_tiendas", stdout=StringIO())
+
+        bases = dict(Company.objects.values_list("name", "price_base_currency"))
+        self.assertEqual((bases["CGS Computer"], bases["Impacto"]), ("PEN", "PEN"))
+        self.assertEqual((bases["Computer Shopper"], bases["MemoryKings"]), ("USD", "USD"))
+        self.assertEqual(Company.objects.filter(name="Impacto").count(), 1)
+
+    def test_r5_refrescar_falla_si_una_tienda_con_fx_no_es_pen(self):
+        self.offer("FX", self.shopper, "10", "37.5", source="fx", fx_rate=Decimal("3.75"), fx_date=date(2025, 1, 20))
+
+        with self.assertRaisesMessage(CommandError, "Computer Shopper"):
+            self.refresh()
+
+        Company.objects.filter(pk=self.shopper.pk).update(price_base_currency="PEN")
+        self.refresh()  # ya no falla
+
+    def test_d5_tabla_de_tipo_de_cambio_con_defaults_en_la_base(self):
+        with connection.cursor() as cursor:
+            cursor.execute("INSERT INTO products_exchangerate (date, sell_rate) VALUES ('2026-12-16', 3.7520)")
+        rate = ExchangeRate.objects.get(date=date(2026, 12, 16))
+
+        self.assertEqual((rate.sell_rate, rate.buy_rate, rate.source), (Decimal("3.7520"), None, "sunat"))
+        self.assertIsNotNone(rate.fetched_at)
+
+
+class Be061EstadisticasMonedaBaseTests(MonedaUsdTestCase):
+    def test_e6_cgs_mismo_precio_en_soles_con_tc_que_baja_no_cuenta_como_baja(self):
+        cgs = self.offer("CGS1", self.cgs, "283.00", "1050.00", source="fx", fx_rate=Decimal("3.7100"),
+                         fx_date=date(2025, 1, 20))
+        self.history(cgs, (19, "279.85", "1050.00"), (20, "283.00", "1050.00"))
+        dropper = self.offer("MK1", self.memory, "160.00", "608.00")
+        self.history(dropper, (19, "176.00", "668.80"), (20, "160.00", "608.00"))
+        self.refresh()
+
+        data = self.detail("CGS1")
+
+        self.assertEqual((data["price_change_1d_pen"], data["price_change_1d_pct"]), ("0.00", "0.00"))
+        self.assertIsNone(data["price_change_1d_usd"])  # R6: solo la moneda de estadística
+        self.assertEqual(self.codes(self.list(ordering="-price_drop"))[0], "MK1")
+        self.assertIsNone(Product.objects.get(code="CGS1").stats.price_last_changed_at)
+
+    def test_e7_impacto_cambia_su_tc_pero_no_su_precio_en_soles(self):
+        imp = self.offer("IMP1", self.impacto, "234.35", "808.50")
+        self.history(imp, (19, "231.00", "808.50"), (20, "234.35", "808.50"))
+        self.refresh()
+
+        data = self.detail("IMP1")
+
+        self.assertEqual(data["stats_currency"], "PEN")
+        self.assertEqual((data["price_change_1d_pen"], data["price_change_1d_pct"]), ("0.00", "0.00"))
+        self.assertIsNone(data["price_last_changed_at"])
+
+    def test_e8_memorykings_baja_en_dolares(self):
+        mk = self.offer("MK1", self.memory, "160.00", "608.00")
+        self.history(mk, (19, "176.00", "668.80"), (20, "160.00", "608.00"))
+        flat = self.offer("FLAT", self.memory, "50.00", "190.00")
+        self.history(flat, (19, "50.00", "190.00"), (20, "50.00", "190.00"))
+        self.refresh()
+
+        data = self.detail("MK1")
+
+        self.assertEqual(data["stats_currency"], "USD")
+        self.assertEqual((data["price_change_1d_usd"], data["price_change_1d_pct"]), ("-16.00", "-9.09"))
+        self.assertIsNone(data["price_change_1d_pen"])
+        self.assertEqual(self.codes(self.list(ordering="-price_drop")), ["MK1", "FLAT"])
+
+    def test_d2_bajas_menores_al_umbral_no_cuentan(self):
+        big = self.offer("BIG", self.memory, "98.00", "372.40")
+        self.history(big, (19, "100.00", "380.00"), (20, "98.00", "372.40"))
+        tiny = self.offer("TINY", self.memory, "99.70", "378.86")  # -0,3 %
+        self.history(tiny, (19, "100.00", "380.00"), (20, "99.70", "378.86"))
+        flat = self.offer("FLAT", self.memory, "50.00", "190.00")
+        self.history(flat, (19, "50.00", "190.00"), (20, "50.00", "190.00"))
+        self.refresh()
+
+        # TINY (-0,3 %) queda con los que no bajaron, ordenado por precio, detrás de FLAT.
+        self.assertEqual(self.codes(self.list(ordering="-price_drop")), ["BIG", "FLAT", "TINY"])
+        self.assertEqual(self.detail("TINY")["price_change_1d_pct"], "-0.30")
+
+    def test_e9_estadisticas_en_soles_y_usd_null_para_cgs(self):
+        cgs = self.offer("CGS1", self.cgs, "279.85", "1050.00", source="fx", fx_rate=Decimal("3.7520"),
+                         fx_date=date(2025, 1, 20))
+        self.history(cgs, (18, "281.00", "1060.00"), (19, "280.00", "1050.00"), (20, "279.85", "1050.00"))
+        self.refresh()
+
+        data = self.detail("CGS1")
+
+        self.assertEqual((data["price_usd_source"], data["fx_rate"], data["fx_date"]),
+                         ("fx", "3.7520", "2025-01-20"))
+        self.assertEqual(data["price_pen_source"], "store")
+        self.assertEqual(data["stats_currency"], "PEN")
+        self.assertEqual((data["price_min_90d_pen"], data["price_max_90d_pen"], data["price_avg_90d_pen"]),
+                         ("1050.00", "1060.00", "1053.33"))
+        self.assertEqual((data["price_min_90d_usd"], data["price_max_90d_usd"], data["price_avg_90d_usd"]),
+                         (None, None, None))
+        self.assertEqual(data["company"]["price_base_currency"], "PEN")
+
+    def test_producto_store_sin_tc_trae_fx_null(self):
+        self.offer("MK1", self.memory, "176.00", "619.50")
+
+        item = self.list().data["results"][0]
+
+        self.assertEqual((item["price_usd_source"], item["fx_rate"], item["fx_date"]), ("store", None, None))
+
+    def test_b6_un_solo_dia_de_historial(self):
+        cgs = self.offer("CGS1", self.cgs, "279.85", "1050.00", source="fx", fx_rate=Decimal("3.7520"),
+                         fx_date=date(2025, 1, 20))
+        self.history(cgs, (20, "279.85", "1050.00"))
+        other = self.offer("MK1", self.memory, "160.00", "608.00")
+        self.history(other, (20, "160.00", "608.00"))
+        self.refresh()
+
+        for code in ("CGS1", "MK1"):
+            data = self.detail(code)
+            self.assertEqual((data["price_change_1d_usd"], data["price_change_1d_pen"], data["price_change_1d_pct"]),
+                             (None, None, None))
+        self.assertEqual(self.codes(self.list(ordering="-price_drop")), ["MK1", "CGS1"])  # por precio, sin baja
+
+    def test_b7_tienda_pasa_de_publicar_usd_a_solo_soles(self):
+        cgs = self.offer("CGS1", self.cgs, "283.00", "1060.00", source="fx", fx_rate=Decimal("3.7456"),
+                         fx_date=date(2025, 1, 20))
+        Price.objects.create(code=cgs, price_usd=Decimal("284.00"), price_pen=Decimal("1070.00"),
+                             price_usd_source="store", datetime_scraper=lima(19))
+        Price.objects.create(code=cgs, price_usd=Decimal("283.00"), price_pen=Decimal("1060.00"),
+                             price_usd_source="fx", fx_rate=Decimal("3.7456"), fx_date=date(2025, 1, 20),
+                             datetime_scraper=lima(20))
+        self.refresh()
+
+        data = self.detail("CGS1")
+        points = self.client.get(reverse("price-list"), {"code": "CGS1"}).data
+
+        self.assertEqual(data["stats_currency"], "PEN")
+        self.assertEqual((data["price_min_90d_pen"], data["price_max_90d_pen"]), ("1060.00", "1070.00"))
+        self.assertEqual(data["price_change_1d_pen"], "-10.00")
+        self.assertEqual([(p["price_usd_source"], p["fx_rate"]) for p in points], [("store", None), ("fx", "3.7456")])
+
+    def test_at_min_90d_y_below_avg_en_la_moneda_de_estadistica(self):
+        # Impacto: soles bajando hasta su mínimo; los US$ suben (cambió su TC): sigue "en su mínimo" en soles.
+        imp = self.offer("IMP1", self.impacto, "240.00", "800.00")
+        self.history(imp, *[(day, str(230 + day), str(900 - 5 * day)) for day in range(13, 20)], (20, "240.00", "800.00"))
+        self.refresh()
+
+        self.assertTrue(self.detail("IMP1")["at_min_90d"])
+        self.assertEqual(self.codes(self.list(at_min_90d="true")), ["IMP1"])
+        self.assertEqual(self.codes(self.list(ordering="-below_avg"))[0], "IMP1")
+
+    def test_estadisticas_en_usd_para_tienda_base_usd_dejan_soles_en_null(self):
+        mk = self.offer("MK1", self.memory, "160.00", "608.00")
+        self.history(mk, (19, "176.00", "668.80"), (20, "160.00", "608.00"))
+        self.refresh()
+
+        data = self.detail("MK1")
+
+        self.assertEqual((data["price_min_90d_usd"], data["price_min_90d_pen"]), ("160.00", None))
+
+
+class Be062Be063ApiTests(MonedaUsdTestCase):
+    def test_e10_ordenar_por_price_usd_mezcla_fx_y_store(self):
+        self.offer("FX", self.cgs, "22.00", "82.54", source="fx", fx_rate=Decimal("3.7520"), fx_date=date(2025, 1, 20))
+        self.offer("ST", self.memory, "20.00", "75.00")
+
+        self.assertEqual(self.codes(self.list(ordering="price_usd")), ["ST", "FX"])
+        self.assertEqual(self.codes(self.list(price_usd__gte="21")), ["FX"])
+
+    def test_b_company_list_expone_la_moneda_base(self):
+        rows = {row["name"]: row["price_base_currency"] for row in self.client.get(reverse("company-list")).data}
+
+        self.assertEqual((rows["CGS Computer"], rows["Impacto"], rows["MemoryKings"]), ("PEN", "PEN", "USD"))
+
+    def test_be063_ofertas_de_tiendas_con_distinta_moneda_base_traen_sus_estadisticas(self):
+        group = ProductGroup.objects.create(mpn="abc1234", brand=self.asus, category=self.gpu)
+        cgs = self.offer("CGS1", self.cgs, "279.85", "1050.00", source="fx", fx_rate=Decimal("3.7520"),
+                         fx_date=date(2025, 1, 20))
+        self.history(cgs, (19, "280.00", "1060.00"), (20, "279.85", "1050.00"))
+        mk = self.offer("MK1", self.memory, "176.00", "619.50")
+        self.history(mk, (19, "190.00", "700.00"), (20, "176.00", "619.50"))
+        Product.objects.filter(code__in=["CGS1", "MK1"]).update(group=group)
+        self.refresh()
+
+        offers = {o["offer_id"]: o for o in self.detail("MK1")["offers"]}
+
+        cgs_offer, mk_offer = offers["CGS1"], offers["MK1"]
+        self.assertEqual((cgs_offer["stats_currency"], cgs_offer["price_usd_source"], cgs_offer["fx_rate"],
+                          cgs_offer["fx_date"]), ("PEN", "fx", "3.7520", "2025-01-20"))
+        self.assertEqual((cgs_offer["price_min_90d_pen"], cgs_offer["price_min_90d_usd"],
+                          cgs_offer["price_change_1d_pen"], cgs_offer["price_change_1d_pct"]),
+                         ("1050.00", None, "-10.00", "-0.94"))
+        self.assertEqual((mk_offer["stats_currency"], mk_offer["price_min_90d_usd"], mk_offer["price_min_90d_pen"],
+                          mk_offer["price_change_1d_usd"], mk_offer["price_change_1d_pct"]),
+                         ("USD", "176.00", None, "-14.00", "-7.37"))
+        self.assertEqual(cgs_offer["company"]["price_base_currency"], "PEN")
+
+    def test_be063_oferta_sin_estadisticas_las_trae_null(self):
+        self.offer("NEW", self.memory, "10.00", "37.00")  # sin refrescar la vista
+
+        offer = self.detail("NEW")["offers"][0]
+
+        self.assertIsNone(offer["stats_currency"])
+        self.assertIsNone(offer["price_min_90d_usd"])
+        self.assertFalse(offer["at_min_90d"])
+
+    def test_be063_detalle_con_dos_tiendas_en_consultas_fijas(self):
+        group = ProductGroup.objects.create(mpn="abc1234", brand=self.asus, category=self.gpu)
+        for code, company in (("A1", self.cgs), ("B1", self.memory), ("C1", self.impacto), ("D1", self.shopper)):
+            self.history(self.offer(code, company, "100.00", "380.00"), (19, "100.00", "380.00"),
+                         (20, "100.00", "380.00"))
+        Product.objects.filter(code__in=["A1", "B1", "C1", "D1"]).update(group=group)
+        self.refresh()
+
+        with CaptureQueriesContext(connection) as queries:
+            response = self.client.get(reverse("product-detail", args=["A1"]))
+
+        self.assertEqual(len(response.data["offers"]), 4)
+        self.assertLessEqual(len(queries), 4)
+
+    def test_b03_prices_trae_origen_y_tipo_de_cambio(self):
+        cgs = self.offer("CGS1", self.cgs, "279.85", "1050.00", source="fx", fx_rate=Decimal("3.7520"),
+                         fx_date=date(2025, 1, 20))
+        Price.objects.create(code=cgs, price_usd=Decimal("279.85"), price_pen=Decimal("1050.00"),
+                             price_usd_source="fx", fx_rate=Decimal("3.7520"), fx_date=date(2025, 1, 20),
+                             datetime_scraper=lima(20))
+
+        point = self.client.get(reverse("price-list"), {"code": "CGS1"}).data[0]
+
+        self.assertEqual((point["price_usd_source"], point["fx_rate"]), ("fx", "3.7520"))
+
+
+class PriceDropFilterTests(MonedaUsdTestCase):
+    """B-88: filtro `price_drop` para "Bajaron hoy"; `ordering=-price_drop` ordena pero no filtra (R8)."""
+
+    def setUp(self):
+        mk = self.offer("MK1", self.memory, "160.00", "608.00")
+        self.history(mk, (19, "176.00", "668.80"), (20, "160.00", "608.00"))  # E8: -9,09 %
+        cgs = self.offer("CGS1", self.cgs, "283.00", "1050.00", source="fx", fx_rate=Decimal("3.71"),
+                         fx_date=date(2025, 1, 20))
+        self.history(cgs, (19, "279.85", "1050.00"), (20, "283.00", "1050.00"))  # E6: 0 %
+        tiny = self.offer("TINY", self.memory, "99.70", "378.86")
+        self.history(tiny, (19, "100.00", "380.00"), (20, "99.70", "378.86"))  # -0,3 %: bajo el umbral
+        one = self.offer("ONE", self.memory, "10.00", "38.00")
+        self.history(one, (20, "10.00", "38.00"))  # B6: sin día anterior
+        self.refresh()
+
+    def test_e8_solo_las_bajas_sobre_el_umbral(self):
+        self.assertEqual(self.codes(self.list(price_drop="true")), ["MK1"])
+
+    def test_e6_b6_sin_cambio_y_sin_dia_anterior_no_aparecen(self):
+        codes = self.codes(self.list(price_drop="true"))
+
+        self.assertNotIn("CGS1", codes)
+        self.assertNotIn("ONE", codes)
+
+    def test_false_trae_el_resto_y_el_orden_no_filtra(self):
+        self.assertEqual(set(self.codes(self.list(price_drop="false"))), {"CGS1", "TINY", "ONE"})
+        self.assertEqual(len(self.codes(self.list(ordering="-price_drop"))), 4)
+
+    def test_valor_invalido_da_400(self):
+        self.assertEqual(self.list(price_drop="talvez").status_code, 400)
