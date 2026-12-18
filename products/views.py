@@ -146,7 +146,7 @@ class PriceListView(PublicCatalogMixin, APIView):
             queryset.annotate(date=TruncDate('datetime_scraper', tzinfo=LIMA))
             .order_by('date', '-datetime_scraper')
             .distinct('date')
-            .values('date', 'price_pen', 'price_usd', 'discount')
+            .values('date', 'price_pen', 'price_usd', 'price_usd_source', 'fx_rate', 'discount')
         )
         return Response(SerializerDailyPrice(daily, many=True).data)
 

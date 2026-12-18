@@ -160,3 +160,14 @@ Bucket de imágenes (dominio fijo) ◀── Airflow sube · Next las optimiza (
 
 - 2026-12-10: versión inicial (Claude) desde una revisión de solo lectura del repo y los archivos commiteados de
   `terraform/`.
+
+## Paso de deploy: tiendas y moneda base (spec `moneda-usd`)
+
+Después de `migrate` y **antes de la primera carga del scraper** (la base arranca vacía, ADR 0016):
+
+```bash
+uv run python manage.py sembrar_tiendas   # idempotente: crea/corrige las 4 tiendas con su price_base_currency
+```
+
+Nombres exactos: "Computer Shopper" y "MemoryKings" = USD; "Impacto" y "CGS Computer" = PEN. `refrescar_estadisticas`
+falla con mensaje claro si una tienda con filas `fx` no es `PEN` (R5).

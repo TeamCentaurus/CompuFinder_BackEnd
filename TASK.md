@@ -42,6 +42,8 @@ v2) → `producto-agrupado` (reusa la forma de oferta de v2).
 ## Bloque 0 — Seguridad e higiene
 
 - [ ] **BE-001** 🔴 Rotar la contraseña de PostgreSQL (tarea del dueño)
+  - ⚠️ 2026-12-16: **el repo `TeamCentaurus/CompuFinder_BackEnd` es público** → la contraseña del historial se
+    considera filtrada. Rotarla antes de cualquier despliegue (docker compose o AWS).
   - Por qué: la contraseña del usuario de la base estuvo escrita en un comentario de `settings/dev.py` y
     `settings/prod.py`, **commiteada y pusheada** en `main`, `dev` y `stageApi` (commits `965e5e1`, `f4be9f5`).
     Claude quitó el comentario el 2026-12-10 (sin commitear), pero **sigue en el historial de git**: borrarlo no
@@ -170,6 +172,23 @@ v2) → `producto-agrupado` (reusa la forma de oferta de v2).
 - [x] **BE-041** Filtro `at_min_90d` (B-28).
 - [x] **BE-042** Serie de 30 días bajo demanda (B-42).
 - [ ] **BE-043** Especificaciones (B-15).
+
+## Bloque 3b — Moneda (spec cross-repo `moneda-usd`, aprobada 2026-12-16) · Issue #18 · rama `feat/moneda-usd`
+
+- [x] **BE-060** Migración `0008`: `price_usd_source`, `fx_rate`, `fx_date` + CHECK (D4) en `products_product` y
+  `products_price`; `products_company.price_base_currency` ; tabla `products_exchangerate` (D5).
+  - Spec: `../compufinder-workspace/specs/moneda-usd.md` (§4.1, B1, B4). Todas con `db_default` o nullable (ADR 0006).
+  - Done when: `makemigrations --check` limpio, B1/B4 con test, contrato-scraper §5 y contrato-datos §2 actualizados.
+  - Hecho 2026-12-17 (sin commitear, sin `migrate`): `Be060EsquemaTests`. Moneda base por tienda: comando
+    `sembrar_tiendas` (nombres exactos, paso de deploy en `docs/infraestructura.md`); R5 como guarda en `refrescar_estadisticas`.
+  - Filtro `price_drop=true|false` (fila B-88, `PriceDropFilterTests`); `-price_drop` ordena sin filtrar.
+- [x] **BE-061** Migración `0009`: vista `products_pricestats` en moneda base (R4–R6, R8, D2 umbral 0,5 % en
+  `settings.PRICE_DROP_MIN_PCT`). Spec: `moneda-usd` E6–E8, B6, B7. Hecho 2026-12-17: `Be061EstadisticasMonedaBaseTests`.
+- [x] **BE-062** Serializers, filtros, orden y `prices/` (§4.2; D6 solo `discount_pct`); filas B-01, B-03, B-06, B-10,
+  B-23, B-24, B-28, B-40–B-43 del contrato. Spec: `moneda-usd` E9, E10. Hecho 2026-12-17: `Be062Be063ApiTests`.
+  Pendiente: `contract-reviewer`.
+- [x] **BE-063** Estadísticas por oferta en `offers[]` (D8) → fila **B-87** nueva. Hecho 2026-12-17.
+  - Tarea del front en la misma feature: T-023 (tipos, adaptador, muestras) y T-024 (`PriceTag`, veredicto).
 
 ## Bloque 5 — Deploy (Hito 6 del front)
 

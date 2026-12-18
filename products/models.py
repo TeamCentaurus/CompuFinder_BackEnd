@@ -1,6 +1,23 @@
 from django.db import models
+from django.db.models.functions import Now
 from django.utils import timezone
 # from django.contrib.postgres.indexes import GinIndex
+
+
+BASE_CURRENCIES = [('USD', 'US$'), ('PEN', 'S/')]
+USD_SOURCES = [('store', 'Publicado por la tienda'), ('fx', 'Calculado con el tipo de cambio')]
+
+
+def fx_fields_constraint(prefix):
+    """Spec moneda-usd D4/B1: `price_usd_source='fx'` exige `fx_rate` y `fx_date`; y la fuente solo vale store|fx."""
+    return [
+        models.CheckConstraint(condition=models.Q(price_usd_source__in=['store', 'fx']),
+                               name=f'{prefix}_price_usd_source_check'),
+        models.CheckConstraint(
+            condition=~models.Q(price_usd_source='fx') | (models.Q(fx_rate__isnull=False)
+                                                           & models.Q(fx_date__isnull=False)),
+            name=f'{prefix}_fx_requires_rate_check'),
+    ]
 
 
 class Company(models.Model):
@@ -8,6 +25,17 @@ class Company(models.Model):
     # Slug estable para las URLs del front (B-64). Nullable: Airflow inserta solo `name` y el trigger de la
     # migración 0003 lo completa en PostgreSQL. No cambia si cambia `name` (spec catalogo-acceso-y-taxonomia R6).
     slug = models.SlugField(max_length=120, unique=True, null=True, blank=True)
+    # Moneda en la que la tienda fija el precio (spec moneda-usd D1, R4). La fija el backend a mano (migración de
+    # datos o admin); las estadísticas de 90 días se calculan en esta moneda. `db_default`: el scraper inserta
+    # tiendas con SQL sin enviarla (ADR 0006).
+    price_base_currency = models.CharField(max_length=3, choices=BASE_CURRENCIES, default='USD', db_default='USD')
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=models.Q(price_base_currency__in=['USD', 'PEN']),
+                                   name='company_price_base_currency_check'),
+        ]
+
     def __str__(self) -> str:
         return self.name
     
@@ -39,6 +67,10 @@ class Product(models.Model):
     image = models.CharField(max_length= 300, null=True, blank=True)
     price_usd = models.DecimalField(decimal_places = 2, max_digits=10)
     price_pen =models.DecimalField(decimal_places = 2, max_digits=10)
+    # Origen del US$ (spec moneda-usd R2, R3, §4.1). El scraper las escribe; `db_default` para el upsert sin ellas.
+    price_usd_source = models.CharField(max_length=5, choices=USD_SOURCES, default='store', db_default='store')
+    fx_rate = models.DecimalField(decimal_places=4, max_digits=8, null=True, blank=True)
+    fx_date = models.DateField(null=True, blank=True)
     discount_status = models.BooleanField(null=True, blank=True)
     discount = models.DecimalField(decimal_places = 2, max_digits=10,null=True, blank=True)
     stock = models.IntegerField(null=True, blank=True)
@@ -62,6 +94,7 @@ class Product(models.Model):
            # Último scrape de cada tienda para la vigencia (spec products-list-v2 R3)
            models.Index(fields=['company', 'datetime_scraper'], name='product_company_scraper_index'),
        ]
+       constraints = fx_fields_constraint('product')
        # Búsqueda (spec products-list-v2 R9, R10): índice GIN trigram sobre lower(products_unaccent(name)),
        # creado con SQL en la migración 0004 (Django no expresa índices sobre funciones propias con opclass).
        # GinIndex(fields=['name'], name='product_name_trigram_index'), # habilitar en postgrest CREATE EXTENSION IF NOT EXISTS pg_trgm;
@@ -111,6 +144,10 @@ class Price(models.Model):
     code = models.ForeignKey('products.Product', on_delete=models.CASCADE, related_name='Price', to_field='code', db_column='code', default='999999999')
     price_usd = models.DecimalField(decimal_places = 2, max_digits=10)
     price_pen =models.DecimalField(decimal_places = 2, max_digits=10)
+    # Origen del US$ (spec moneda-usd R2, R3, §4.1). El scraper las escribe; `db_default` para el upsert sin ellas.
+    price_usd_source = models.CharField(max_length=5, choices=USD_SOURCES, default='store', db_default='store')
+    fx_rate = models.DecimalField(decimal_places=4, max_digits=8, null=True, blank=True)
+    fx_date = models.DateField(null=True, blank=True)
     discount = models.DecimalField(decimal_places = 2, max_digits=10,null=True, blank=True)
     datetime_scraper = models.DateTimeField(null=True, blank=True)
 
@@ -124,19 +161,43 @@ class Price(models.Model):
             # Historial de un producto por rango y cálculo de estadísticas (spec estadisticas-precio §3)
             models.Index(fields=['code', 'datetime_scraper'], name='price_code_datetime_index'),
         ]
+        constraints = fx_fields_constraint('price')
+
+
+class ExchangeRate(models.Model):
+    """
+    Tipo de cambio SUNAT del día (spec moneda-usd D5). Lo crea el backend y lo escribe el scraper con SQL
+    (`INSERT … ON CONFLICT (date) DO UPDATE`); el backend no la lee en la API. `fetched_at` tiene default en la base.
+    """
+    date = models.DateField(primary_key=True)  # día de Lima al que corresponde el TC
+    sell_rate = models.DecimalField(decimal_places=4, max_digits=8)  # S/ por US$, TC venta (el que usa R3)
+    buy_rate = models.DecimalField(decimal_places=4, max_digits=8, null=True, blank=True)  # TC compra
+    source = models.CharField(max_length=30, default='sunat', db_default='sunat')
+    fetched_at = models.DateTimeField(db_default=Now())
+
+    def __str__(self):
+        return f'{self.date} | {self.sell_rate}'
 
 
 class PriceStats(models.Model):
     """
-    Estadísticas de precio por producto, **en US$** (spec estadisticas-precio R1–R7 y enmienda §9b: la moneda
-    principal es el dólar, en la que la tienda fija el precio).
+    Estadísticas de precio por producto, **en la moneda base de su tienda** (spec moneda-usd R4–R6; antes, spec
+    estadisticas-precio enmienda §9b, solo US$).
 
-    Lee la vista materializada `products_pricestats` (migraciones 0005 y 0007). Django no la gestiona: se recalcula
+    Lee la vista materializada `products_pricestats` (migraciones 0005, 0007 y 0009). Django no la gestiona: se recalcula
     con `manage.py refrescar_estadisticas` (o el `REFRESH` que ejecute Airflow). Un producto insertado después del
     último refresco no tiene fila (los campos llegan `null` a la API).
     """
     code = models.OneToOneField('products.Product', on_delete=models.DO_NOTHING, primary_key=True,
                                 to_field='code', db_column='code', related_name='stats')
+    # moneda-usd R4–R6: estadísticas en la moneda base de la tienda; los campos de la otra moneda van null.
+    stats_currency = models.CharField(max_length=3, null=True)
+    price_min_90d_pen = models.DecimalField(decimal_places=2, max_digits=10, null=True)
+    price_max_90d_pen = models.DecimalField(decimal_places=2, max_digits=10, null=True)
+    price_avg_90d_pen = models.DecimalField(decimal_places=2, max_digits=10, null=True)
+    price_prev_day_pen = models.DecimalField(decimal_places=2, max_digits=10, null=True)
+    price_change_1d_pen = models.DecimalField(decimal_places=2, max_digits=10, null=True)
+    price_change_1d_pct = models.DecimalField(decimal_places=2, max_digits=7, null=True)
     price_min_90d_usd = models.DecimalField(decimal_places=2, max_digits=10, null=True)
     price_max_90d_usd = models.DecimalField(decimal_places=2, max_digits=10, null=True)
     price_avg_90d_usd = models.DecimalField(decimal_places=2, max_digits=10, null=True)

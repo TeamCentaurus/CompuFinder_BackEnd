@@ -12,6 +12,7 @@ https://docs.djangoproject.com/en/5.1/ref/settings/
 
 from pathlib import Path
 from datetime import timedelta
+from decimal import Decimal
 import os
 from myproject.env import BASE_DIR, env
 
@@ -51,6 +52,9 @@ REST_FRAMEWORK = {
         'anon': env('CATALOG_ANON_THROTTLE', default='100/min'),
     },
 }
+
+# moneda-usd D2, R8: "Bajaron hoy" (`ordering=-price_drop`) ignora las bajas menores a este porcentaje.
+PRICE_DROP_MIN_PCT = Decimal('0.5')
 
 SIMPLE_JWT = {
     'ACCESS_TOKEN_LIFETIME': timedelta(days=30),

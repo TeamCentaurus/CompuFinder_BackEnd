@@ -7,6 +7,7 @@ vigencia, stock, descuento y las estadísticas de la vista `products_pricestats`
 import unicodedata
 from datetime import timedelta
 
+from django.conf import settings
 from django.db.models import (
     BooleanField,
     Case,
@@ -90,12 +91,22 @@ def catalog_queryset():
             )
         )
         .annotate(
-            # home-precios R1 (D1, en US$): en su mínimo de 90 días, con variación y 7 días o más de historial.
+            # home-precios R1 (D1) en la moneda de estadística (moneda-usd R4, B-28): en su mínimo de 90 días, con
+            # variación y 7 días o más de historial. Sin fila de estadísticas (`stats_currency` null) no se cumple.
             at_min_90d=Case(
                 When(
                     is_current=True,
+                    stats__stats_currency='USD',
                     price_usd__lte=F('stats__price_min_90d_usd'),
                     stats__price_max_90d_usd__gt=F('stats__price_min_90d_usd'),
+                    stats__price_days_90d__gte=7,
+                    then=Value(True),
+                ),
+                When(
+                    is_current=True,
+                    stats__stats_currency='PEN',
+                    price_pen__lte=F('stats__price_min_90d_pen'),
+                    stats__price_max_90d_pen__gt=F('stats__price_min_90d_pen'),
                     stats__price_days_90d__gte=7,
                     then=Value(True),
                 ),
@@ -147,7 +158,7 @@ class CatalogOrderingFilter(OrderingFilter):
             order = F('discount_order').desc(nulls_last=True) if descending else F('discount_order').asc(nulls_last=True)
             return [order]
         if name == 'price_drop':
-            # R8': `-price_drop` = mayor baja en US$ primero; sin baja (o null) al final, por precio.
+            # moneda-usd R8: `-price_drop` = mayor baja porcentual primero; sin baja (o null) al final, por precio.
             order = F('drop_order').asc(nulls_last=True) if descending else F('drop_order').desc(nulls_last=True)
             return [order, F('price_usd').asc()]
         if name == 'created_at':
@@ -170,17 +181,23 @@ class CatalogOrderingFilter(OrderingFilter):
                 output_field=DecimalField(max_digits=10, decimal_places=2),
             ))
         if 'price_drop' in names:
+            # moneda-usd R8, D2: por `price_change_1d_pct` (en la moneda de estadística); solo bajas de al menos
+            # `PRICE_DROP_MIN_PCT` %. Lo demás (sin cambio, sube, menor al umbral, null) queda al final.
             queryset = queryset.annotate(drop_order=Case(
-                When(is_current=True, stats__price_change_1d_usd__lt=0, then=F('stats__price_change_1d_usd')),
+                When(is_current=True, stats__price_change_1d_pct__lte=-settings.PRICE_DROP_MIN_PCT,
+                     then=F('stats__price_change_1d_pct')),
                 default=None,
-                output_field=DecimalField(max_digits=10, decimal_places=2),
+                output_field=DecimalField(max_digits=7, decimal_places=2),
             ))
 
         if 'below_avg' in names:
-            avg = F('stats__price_avg_90d_usd')
+            # En la moneda de estadística (moneda-usd R4): (promedio - precio) / promedio.
+            avg_usd, avg_pen = F('stats__price_avg_90d_usd'), F('stats__price_avg_90d_pen')
             queryset = queryset.annotate(below_avg_pct=Case(
-                When(stats__price_avg_90d_usd__gt=0,
-                     then=ExpressionWrapper((avg - F('price_usd')) / avg, output_field=FloatField())),
+                When(stats__stats_currency='USD', stats__price_avg_90d_usd__gt=0,
+                     then=ExpressionWrapper((avg_usd - F('price_usd')) / avg_usd, output_field=FloatField())),
+                When(stats__stats_currency='PEN', stats__price_avg_90d_pen__gt=0,
+                     then=ExpressionWrapper((avg_pen - F('price_pen')) / avg_pen, output_field=FloatField())),
                 default=None,
                 output_field=FloatField(),
             ))
@@ -203,11 +220,12 @@ SERIES_DAYS = 30  # home-precios R4
 SERIES_MAX_LIMIT = 24  # home-precios R5
 
 SERIES_SQL = """
-SELECT d.code, d.day, d.price_usd
-  FROM (SELECT DISTINCT ON (code, day) code, day, price_usd
+SELECT d.code, d.day, d.price_usd, d.price_pen
+  FROM (SELECT DISTINCT ON (code, day) code, day, price_usd, price_pen
           FROM (SELECT code,
                        (datetime_scraper AT TIME ZONE 'America/Lima')::date AS day,
                        price_usd,
+                       price_pen,
                        datetime_scraper
                   FROM products_price
                  WHERE code = ANY(%s) AND datetime_scraper IS NOT NULL) AS p
@@ -219,7 +237,7 @@ SELECT d.code, d.day, d.price_usd
 
 
 def price_series(codes):
-    """home-precios R4: `{code: [{date, price_usd}]}` de los 30 días hasta el último día con scrape, una consulta."""
+    """home-precios R4, moneda-usd B-42: `{code: [{date, price_usd, price_pen}]}` de los 30 días hasta el último día con scrape, una consulta."""
     from django.db import connection
 
     series = {code: [] for code in codes}
@@ -227,6 +245,7 @@ def price_series(codes):
         return series
     with connection.cursor() as cursor:
         cursor.execute(SERIES_SQL, [list(codes), SERIES_DAYS])
-        for code, day, price_usd in cursor.fetchall():
-            series[code].append({'date': day.isoformat(), 'price_usd': f'{price_usd:.2f}'})
+        for code, day, price_usd, price_pen in cursor.fetchall():
+            series[code].append({'date': day.isoformat(), 'price_usd': f'{price_usd:.2f}',
+                                 'price_pen': f'{price_pen:.2f}'})
     return series

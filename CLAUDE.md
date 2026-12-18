@@ -65,5 +65,6 @@ de GCP (`scp-compufinder-*.json`) ni el estado de Terraform (`*.tfstate`, `*.tfv
 
 ## Git
 
-Rama corta desde `main` y PR (ADR 0015). Claude commitea solo con aprobación explícita del dueño, con archivos
-explícitos y los IDs en el mensaje (`BE-031: …`); el push y el PR los hace el lead desde el repo meta.
+Rama corta desde `main` y PR (ADR 0015). En agent teams el commit lo hace el lead con aprobación del dueño (ADR 0015,
+ajuste 2026-12-17); en una sesión solo de este repo, Claude commitea con aprobación explícita del dueño. Siempre con
+archivos explícitos y los IDs en el mensaje (`BE-031: …`); el push y el PR los hace el lead desde el repo meta.
