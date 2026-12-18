@@ -1568,3 +1568,219 @@ class PriceDropFilterTests(MonedaUsdTestCase):
 
     def test_valor_invalido_da_400(self):
         self.assertEqual(self.list(price_drop="talvez").status_code, 400)
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Spec specs/carga-scraper.md (BE-051, BE-064): products_scraperun, scrape-status y cierre del pipeline
+# ---------------------------------------------------------------------------------------------------------------
+
+from unittest import mock
+
+from django.test import override_settings
+
+from django.db import connections
+from rest_framework.test import APIClient
+
+from products.models import ScrapeRun
+from products.pipeline import ADVISORY_LOCK_KEY
+
+
+def utc(day, hour=11):
+    return datetime(2026, 12, day, hour, 0, tzinfo=timezone.utc)
+
+
+class ScrapeRunTableTests(PublicCatalogTestCase):
+    def test_be051_insert_por_sql_usa_los_defaults_de_la_base(self):
+        with connection.cursor() as cursor:
+            cursor.execute("INSERT INTO products_scraperun (started_at) VALUES ('2026-12-18T11:00:00Z')")
+        run = ScrapeRun.objects.get()
+
+        self.assertEqual((run.status, run.stores, run.loaded_at, run.finished_at), ("running", {}, None, None))
+
+    def test_be051_check_de_status(self):
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            ScrapeRun.objects.create(started_at=utc(18), status="listo")
+
+
+class ScrapeStatusRunsTests(PublicCatalogTestCase):
+    def status(self):
+        return self.client.get(reverse("scrape-status")).json()
+
+    def test_e6_devuelve_el_finished_at_de_la_ultima_corrida_cerrada_ok_o_partial(self):
+        ScrapeRun.objects.create(started_at=utc(16), status="ok", finished_at=utc(16, 12))
+        ScrapeRun.objects.create(started_at=utc(17), status="partial", finished_at=utc(17, 12))
+
+        self.assertEqual(self.status(), {"finished_at": "2026-12-17T12:00:00Z"})
+
+    def test_e5_una_corrida_failed_o_sin_cerrar_no_cambia_la_hora(self):
+        ScrapeRun.objects.create(started_at=utc(16), status="ok", finished_at=utc(16, 12))
+        ScrapeRun.objects.create(started_at=utc(17), status="failed", loaded_at=utc(17, 11))
+        ScrapeRun.objects.create(started_at=utc(18), status="ok")  # B5: el cierre falló, finished_at nulo
+
+        self.assertEqual(self.status(), {"finished_at": "2026-12-16T12:00:00Z"})
+
+    def test_con_corridas_pero_ninguna_cerrada_es_null_sin_respaldo(self):
+        company = Company.objects.create(name="Tienda A")
+        product = make_product("P1", company, Brand.objects.create(name="Asus"), Category.objects.create(name="L"))
+        Price.objects.create(code=product, price_usd=1, price_pen=Decimal("3.70"), datetime_scraper=utc(15))
+        ScrapeRun.objects.create(started_at=utc(18), status="failed")
+
+        self.assertEqual(self.status(), {"finished_at": None})
+
+    def test_sin_corridas_conserva_el_respaldo_de_datetime_scraper(self):
+        company = Company.objects.create(name="Tienda A")
+        product = make_product("P1", company, Brand.objects.create(name="Asus"), Category.objects.create(name="L"))
+        Price.objects.create(code=product, price_usd=1, price_pen=Decimal("3.70"), datetime_scraper=utc(15))
+
+        self.assertEqual(self.status(), {"finished_at": "2026-12-15T11:00:00Z"})
+
+
+@override_settings(PIPELINE_SECRET="s3creto")
+class CerrarCorridaTests(PublicCatalogTestCase):
+    def url(self, run_id):
+        return reverse("scrape-run-close", args=[run_id])
+
+    def run_ok(self, status="ok"):
+        return ScrapeRun.objects.create(started_at=utc(18), status=status)
+
+    def test_e6_cerrar_corrida_ejecuta_los_pasos_en_orden_y_pone_finished_at(self):
+        run = self.run_ok()
+        calls = []
+        with mock.patch("products.pipeline.call_command", side_effect=lambda name, **kw: calls.append(name)):
+            call_command("cerrar_corrida", str(run.pk), stdout=StringIO())
+
+        run.refresh_from_db()
+        self.assertEqual(calls, ["refrescar_estadisticas", "agrupar_productos"])
+        self.assertIsNotNone(run.finished_at)
+
+    def test_cerrar_corrida_con_la_base_real_refresca_y_agrupa(self):
+        run = self.run_ok("partial")
+
+        call_command("cerrar_corrida", str(run.pk), stdout=StringIO())
+
+        run.refresh_from_db()
+        self.assertIsNotNone(run.finished_at)
+        self.assertEqual(self.client.get(reverse("scrape-status")).json()["finished_at"],
+                         run.finished_at.strftime("%Y-%m-%dT%H:%M:%S.%fZ"))
+
+    def test_b5_si_un_paso_falla_finished_at_queda_nulo(self):
+        run = self.run_ok()
+
+        def fail_on_grouping(name, **kwargs):
+            if name == "agrupar_productos":
+                raise RuntimeError("boom")
+
+        with mock.patch("products.pipeline.call_command", side_effect=fail_on_grouping):
+            with self.assertRaises(RuntimeError):
+                call_command("cerrar_corrida", str(run.pk), stdout=StringIO())
+
+        run.refresh_from_db()
+        self.assertIsNone(run.finished_at)
+
+    def test_r9_no_cierra_corridas_failed_o_running(self):
+        for status in ("failed", "running"):
+            run = self.run_ok(status)
+            with self.assertRaises(CommandError):
+                call_command("cerrar_corrida", str(run.pk), stdout=StringIO())
+            run.refresh_from_db()
+            self.assertIsNone(run.finished_at)
+
+    def test_corrida_inexistente_da_error(self):
+        with self.assertRaises(CommandError):
+            call_command("cerrar_corrida", "999", stdout=StringIO())
+
+    def test_endpoint_sin_secreto_o_con_secreto_malo_da_403(self):
+        run = self.run_ok()
+
+        self.assertEqual(self.client.post(self.url(run.pk)).status_code, 403)
+        self.assertEqual(self.client.post(self.url(run.pk), headers={"x-pipeline-secret": "otro"}).status_code, 403)
+        run.refresh_from_db()
+        self.assertIsNone(run.finished_at)
+
+    @override_settings(PIPELINE_SECRET="")
+    def test_endpoint_sin_secreto_configurado_esta_deshabilitado(self):
+        run = self.run_ok()
+
+        self.assertEqual(self.client.post(self.url(run.pk), headers={"x-pipeline-secret": ""}).status_code, 403)
+
+    def test_endpoint_cierra_la_corrida(self):
+        run = self.run_ok()
+        with mock.patch("products.pipeline.call_command"):
+            response = self.client.post(self.url(run.pk), headers={"x-pipeline-secret": "s3creto"})
+
+        run.refresh_from_db()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(set(response.json()), {"id", "finished_at"})
+        self.assertIsNotNone(run.finished_at)
+
+    def test_endpoint_404_409_y_500(self):
+        header = {"x-pipeline-secret": "s3creto"}
+        self.assertEqual(self.client.post(self.url(999), headers=header).status_code, 404)
+        failed = self.run_ok("failed")
+        self.assertEqual(self.client.post(self.url(failed.pk), headers=header).status_code, 409)
+        run = self.run_ok()
+        with mock.patch("products.pipeline.call_command", side_effect=RuntimeError("boom")):
+            response = self.client.post(self.url(run.pk), headers=header)
+        run.refresh_from_db()
+        self.assertEqual(response.status_code, 500)
+        self.assertIsNone(run.finished_at)  # B5
+
+    def test_endpoint_500_no_filtra_el_detalle_del_error(self):
+        run = self.run_ok()
+        with mock.patch("products.pipeline.call_command", side_effect=RuntimeError("secreto-interno")):
+            response = self.client.post(self.url(run.pk), headers={"x-pipeline-secret": "s3creto"})
+
+        self.assertEqual(response.json(), {"detail": "Pipeline failed"})
+
+    def test_endpoint_no_exige_csrf(self):
+        run = self.run_ok()
+        client = APIClient(enforce_csrf_checks=True)
+        with mock.patch("products.pipeline.call_command"):
+            response = client.post(self.url(run.pk), headers={"x-pipeline-secret": "s3creto"})
+
+        self.assertEqual(response.status_code, 200)
+
+    def test_un_solo_cierre_a_la_vez(self):
+        run = self.run_ok()
+        other = connections.create_connection("default")  # otra sesión de PostgreSQL
+        try:
+            with other.cursor() as cursor:
+                cursor.execute("SELECT pg_advisory_lock(%s)", [ADVISORY_LOCK_KEY])
+            response = self.client.post(self.url(run.pk), headers={"x-pipeline-secret": "s3creto"})
+            with self.assertRaises(CommandError):
+                call_command("cerrar_corrida", str(run.pk), stdout=StringIO())
+            with other.cursor() as cursor:
+                cursor.execute("SELECT pg_advisory_unlock(%s)", [ADVISORY_LOCK_KEY])
+        finally:
+            other.close()
+
+        run.refresh_from_db()
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("cerrando", response.json()["detail"])
+        self.assertIsNone(run.finished_at)
+        with mock.patch("products.pipeline.call_command"):  # liberado: ya se puede cerrar
+            self.assertEqual(self.client.post(self.url(run.pk), headers={"x-pipeline-secret": "s3creto"}).status_code, 200)
+
+    def test_el_candado_se_libera_aunque_falle_el_cierre(self):
+        run = self.run_ok()
+        with mock.patch("products.pipeline.call_command", side_effect=RuntimeError("boom")):
+            self.client.post(self.url(run.pk), headers={"x-pipeline-secret": "s3creto"})
+        other = connections.create_connection("default")
+        try:
+            with other.cursor() as cursor:
+                cursor.execute("SELECT pg_try_advisory_lock(%s)", [ADVISORY_LOCK_KEY])
+                self.assertTrue(cursor.fetchone()[0])
+        finally:
+            other.close()
+
+    def test_endpoint_solo_acepta_post(self):
+        run = self.run_ok()
+
+        self.assertEqual(self.client.get(self.url(run.pk), headers={"x-pipeline-secret": "s3creto"}).status_code, 405)
+
+    def test_endpoint_no_tiene_throttling(self):
+        run = self.run_ok("failed")
+        cache.clear()
+        for _ in range(105):
+            response = self.client.post(self.url(run.pk), headers={"x-pipeline-secret": "s3creto"})
+        self.assertEqual(response.status_code, 409)  # nunca 429

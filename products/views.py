@@ -1,6 +1,9 @@
+import hmac
+import logging
 from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
+from django.conf import settings
 from django.db.models import Count, Max
 from django.db.models.functions import TruncDate
 from django_filters.rest_framework import DjangoFilterBackend
@@ -16,7 +19,8 @@ from rest_framework.views import APIView
 
 from .catalog import SERIES_MAX_LIMIT, CatalogOrderingFilter, catalog_queryset, offer_ordering, price_series
 from .filters import CatalogFilter, ProductNameFilter
-from .models import Brand, Category, Company, OfferClick, Price, Product, Stock
+from .models import Brand, Category, Company, OfferClick, Price, Product, ScrapeRun, Stock
+from .pipeline import CLOSABLE_STATUSES, RunInProgress, RunNotClosable, RunNotFound, close_run
 from .serializers import (
     SerializerBrand,
     SerializerCategory,
@@ -45,6 +49,7 @@ class PublicCatalogMixin:
 
 
 LIMA = ZoneInfo('America/Lima')
+logger = logging.getLogger(__name__)
 
 
 def wants_series(request):
@@ -244,16 +249,51 @@ class ProductCategory(TaxonomyListView):
 
 class ScrapeStatusView(PublicCatalogMixin, APIView):
     """
-    Fecha y hora del último scrape (B-53; spec catalogo-acceso-y-taxonomia R9, D6).
+    Fecha y hora del fin del pipeline (B-53; spec carga-scraper §3.2, ADR 0014).
 
-    `finished_at` = `datetime_scraper` más reciente de `products_price`, ISO 8601 en UTC, o `null` si no hay datos.
-    Cuando exista la tabla `scrape_run` (BE-051) pasa a leerla sin cambiar la respuesta.
+    `finished_at` = el de la última corrida `ok` o `partial` ya cerrada (`products_scraperun`), ISO 8601 en UTC.
+    Respaldo de transición: mientras la tabla no tenga ninguna corrida (carga del Airflow viejo), el
+    `datetime_scraper` más reciente de `products_price`. Si ya hay corridas pero ninguna cerrada, `null`.
     """
 
     def get(self, request):
-        latest = Price.objects.aggregate(latest=Max('datetime_scraper'))['latest']
+        latest = (ScrapeRun.objects.filter(status__in=CLOSABLE_STATUSES, finished_at__isnull=False)
+                  .aggregate(latest=Max('finished_at'))['latest'])
+        if latest is None and not ScrapeRun.objects.exists():
+            latest = Price.objects.aggregate(latest=Max('datetime_scraper'))['latest']
         finished_at = DateTimeField().to_representation(latest) if latest else None
         return Response({'finished_at': finished_at})
+
+
+class ScrapeRunCloseView(APIView):
+    """
+    `POST internal/scrape-runs/<id>/close/` (carga-scraper D2): cierra el pipeline de una corrida. Solo red interna.
+
+    Autenticado con el header `x-pipeline-secret` (`settings.PIPELINE_SECRET`, comparación en tiempo constante); sin
+    secreto configurado responde 403 siempre. Sin throttling: el scraper lo llama una vez por corrida. Síncrono:
+    responde al terminar (el timeout de gunicorn está en `config/gunicorn/conf.py`).
+    """
+    authentication_classes = []
+    permission_classes = [AllowAny]
+    throttle_classes = []
+
+    def post(self, request, run_id):
+        expected = settings.PIPELINE_SECRET
+        received = request.headers.get('x-pipeline-secret', '')
+        if not expected or not hmac.compare_digest(received.encode(), expected.encode()):
+            return Response({'detail': 'Forbidden.'}, status=403)
+        try:
+            run = close_run(run_id)
+        except RunNotFound:
+            raise NotFound(detail='Scrape run not found.')
+        except RunInProgress:
+            return Response({'detail': 'Ya se está cerrando una corrida.'}, status=409)
+        except RunNotClosable as error:
+            return Response({'detail': str(error)}, status=409)
+        except Exception:  # B5: finished_at queda nulo; el detalle va solo al log, el scraper no revalida
+            logger.exception('Cierre de la corrida %s falló', run_id)
+            return Response({'detail': 'Pipeline failed'}, status=500)
+        return Response({'id': run.pk, 'finished_at': DateTimeField().to_representation(run.finished_at)})
 
 
 class OfferDetailView(PublicCatalogMixin, RetrieveAPIView):

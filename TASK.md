@@ -193,7 +193,16 @@ v2) → `producto-agrupado` (reusa la forma de oferta de v2).
 ## Bloque 5 — Deploy (Hito 6 del front)
 
 - [ ] **BE-050** `docker compose` común con el front (nginx + Next + Django), solo nginx publica (B-70). Ver `docs/infraestructura.md`.
-- [ ] **BE-051** Webhook: tarea final del DAG → `POST <next>/api/revalidate` (B-63) + tabla `scrape_run` (D6 de la spec 1).
+- [x] **BE-051** Tabla `products_scraperun` (`ScrapeRun`, migración `0010`) y `scrape-status/` desde `finished_at`.
+  - Spec: `../compufinder-workspace/specs/carga-scraper.md` §3.2, R9; issue #21, rama `feat/scrape-run`.
+  - Hecho 2026-12-18 (sin commit, sin `migrate`): defaults en la base (`status 'running'`, `stores '{}'`), CHECK de status.
+    `scrape-status/` = `finished_at` de la última corrida `ok`/`partial` cerrada; respaldo al último `datetime_scraper`
+    **solo si la tabla no tiene ninguna fila** (transición); con corridas pero ninguna cerrada devuelve `null`.
+  - La parte del webhook de revalidación (antes en esta tarea) pasa al scraper (SC-032).
+- [x] **BE-064** Cierre del pipeline: `manage.py cerrar_corrida <id>` + `POST /api/v1/internal/scrape-runs/<id>/close/`
+  (header `x-pipeline-secret`, env `PIPELINE_SECRET`, comparación en tiempo constante; 403 sin secreto o sin configurar,
+  sin throttling). Spec `carga-scraper` R10, D2, B5. Hecho 2026-12-18: `products/pipeline.py`, tests `CerrarCorridaTests`.
+  - Gunicorn `timeout = 600`: el cierre corre dentro de la petición. nginx bloquea `/api/v1/internal/` (deploy/).
 - [ ] **BE-052** Más populares para pre-generar (B-54, B-55).
 - [ ] **BE-053** HTTPS automatizado (hoy se edita `nginx.conf` a mano tras certbot).
 - [ ] **BE-054** Backups de PostgreSQL programados y probados (restore).

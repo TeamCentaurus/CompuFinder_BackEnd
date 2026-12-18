@@ -171,3 +171,17 @@ uv run python manage.py sembrar_tiendas   # idempotente: crea/corrige las 4 tien
 
 Nombres exactos: "Computer Shopper" y "MemoryKings" = USD; "Impacto" y "CGS Computer" = PEN. `refrescar_estadisticas`
 falla con mensaje claro si una tienda con filas `fx` no es `PEN` (R5).
+
+## Cierre del pipeline y `PIPELINE_SECRET` (BE-064)
+
+`POST /api/v1/internal/scrape-runs/<id>/close/` (header `x-pipeline-secret`) corre `refrescar_estadisticas` →
+`agrupar_productos` → `finished_at` dentro de la petición, así que puede tardar minutos. Para no subir el timeout del
+servicio público, el compose tiene un servicio aparte, **`django-internal`**: misma imagen y variables que `django`, sin
+puertos ni nginx delante, 1 worker y `GUNICORN_TIMEOUT=900` (`config/gunicorn/conf.py` lee `GUNICORN_TIMEOUT`, default
+30, y `GUNICORN_WORKERS`, default 4). El scraper lo llama en `http://django-internal:8000/api/v1/internal`.
+
+- Solo red interna: nginx devuelve 404 en `/api/v1/internal/`. `PIPELINE_SECRET` vacío deshabilita el endpoint (403).
+  Generarlo con `openssl rand -hex 32`; mismo valor en `django`, `django-internal` y `scraper`.
+- Un solo cierre a la vez (`pg_try_advisory_lock`): el segundo recibe 409 "Ya se está cerrando una corrida".
+- Si un paso falla, 500 con mensaje fijo (`Pipeline failed`), `finished_at` queda nulo y el detalle va al log; los pasos
+  ya aplicados no se revierten (B5).

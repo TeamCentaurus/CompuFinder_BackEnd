@@ -1,4 +1,5 @@
 from django.db import models
+from django.db.models import Value
 from django.db.models.functions import Now
 from django.utils import timezone
 # from django.contrib.postgres.indexes import GinIndex
@@ -162,6 +163,31 @@ class Price(models.Model):
             models.Index(fields=['code', 'datetime_scraper'], name='price_code_datetime_index'),
         ]
         constraints = fx_fields_constraint('price')
+
+
+class ScrapeRun(models.Model):
+    """
+    Una corrida diaria del scraper (spec carga-scraper §3.2, R9, R10). La crea y la cierra el scraper con SQL
+    (`started_at`, `loaded_at`, `status`, `stores`); `finished_at` lo pone el backend al cerrar el pipeline
+    (`cerrar_corrida`). `scrape-status/` entrega el `finished_at` de la última corrida `ok` o `partial`.
+    """
+    STATUSES = [('running', 'running'), ('ok', 'ok'), ('partial', 'partial'), ('failed', 'failed')]
+
+    started_at = models.DateTimeField()  # = `datetime_scraper` de las filas de la corrida
+    loaded_at = models.DateTimeField(null=True, blank=True)
+    finished_at = models.DateTimeField(null=True, blank=True)
+    status = models.CharField(max_length=10, choices=STATUSES, default='running', db_default='running')
+    # {"004": {"status": "ok", "products": 1294}, "001": {"status": "error", "error": "TipoCambioVencido"}}
+    stores = models.JSONField(default=dict, db_default=Value({}, output_field=models.JSONField()))
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=models.Q(status__in=['running', 'ok', 'partial', 'failed']),
+                                   name='scraperun_status_check'),
+        ]
+
+    def __str__(self):
+        return f'{self.pk} | {self.started_at:%Y-%m-%d %H:%M} | {self.status}'
 
 
 class ExchangeRate(models.Model):
