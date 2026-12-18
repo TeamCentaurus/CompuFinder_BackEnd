@@ -171,3 +171,15 @@ uv run python manage.py sembrar_tiendas   # idempotente: crea/corrige las 4 tien
 
 Nombres exactos: "Computer Shopper" y "MemoryKings" = USD; "Impacto" y "CGS Computer" = PEN. `refrescar_estadisticas`
 falla con mensaje claro si una tienda con filas `fx` no es `PEN` (R5).
+
+## Docker compose común (BE-050, ADR 0011)
+
+El compose de la app completa vive en el repo meta: `../compufinder-workspace/deploy/` (`docker-compose.yml`,
+`.env.example`, `README.md`). Este repo aporta el `Dockerfile` (imagen `python:3.14-slim`, uv, `CMD start-django.sh`).
+
+- Solo nginx publica un puerto; `django` (gunicorn) y `postgres:16` (volumen `pgdata`) quedan en la red interna (ADR 0004).
+- `start-django.sh` ya **no** corre `makemigrations` (migraciones se generan en dev y se commitean) ni `migrate` por
+  defecto: `migrate` y `sembrar_tiendas` son pasos explícitos del deploy (`RUN_MIGRATIONS=1` solo para la primera vez
+  en local). Detalle en `deploy/README.md`.
+- `next` y `scraper` están declarados en profiles hasta que existan sus Dockerfiles.
+- El `docker-compose.yaml` de este repo queda obsoleto para el deploy común; HTTPS/certbot sigue en BE-053.

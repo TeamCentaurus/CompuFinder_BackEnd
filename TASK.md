@@ -192,7 +192,15 @@ v2) → `producto-agrupado` (reusa la forma de oferta de v2).
 
 ## Bloque 5 — Deploy (Hito 6 del front)
 
-- [ ] **BE-050** `docker compose` común con el front (nginx + Next + Django), solo nginx publica (B-70). Ver `docs/infraestructura.md`.
+- [~] **BE-050** `docker compose` común con el front (nginx + Next + Django), solo nginx publica (B-70). Ver `docs/infraestructura.md`.
+  - Issue #20, rama `feat/compose-comun`. Compose en `../compufinder-workspace/deploy/` (ADR 0011, decisión 2026-12-17).
+  - Hecho 2026-12-17 (sin commit): nginx + django + postgres 16 + `next`/`scraper` en profiles (faltan sus Dockerfiles);
+    `start-django.sh` sin `makemigrations`/`migrate` por defecto; `CMD` en el Dockerfile; gunicorn sin `--chdir`.
+    Validado solo con `yaml` (Docker no está disponible en esta WSL: falta `docker compose config` y levantar).
+  - Deuda de `settings/prod.py` (junto a BE-053, HTTPS): cookies `Secure`, `SECURE_PROXY_SSL_HEADER`, `CSRF_TRUSTED_ORIGINS`.
+  - Depende de B-74 (throttle): detrás del BFF todo llega desde la IP de Next; eximir la red interna antes de producción.
+  - Sigue `[~]` hasta que haya Docker en WSL para `config` y levantar django + postgres + nginx.
+  - Done when: `docker compose -f deploy/docker-compose.yml config` válido y /api/v1 responde por nginx.
 - [ ] **BE-051** Webhook: tarea final del DAG → `POST <next>/api/revalidate` (B-63) + tabla `scrape_run` (D6 de la spec 1).
 - [ ] **BE-052** Más populares para pre-generar (B-54, B-55).
 - [ ] **BE-053** HTTPS automatizado (hoy se edita `nginx.conf` a mano tras certbot).
