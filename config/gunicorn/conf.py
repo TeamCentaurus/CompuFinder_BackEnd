@@ -1,13 +1,12 @@
 import os
 
 name = 'docker_django'
-loglevel = 'debug'
+loglevel = 'info'
 errorlog = '-'
-acceslog = '-'
+accesslog = '-'
 
 
 bind = "0.0.0.0:8000"
-module = "myproject.wsgi:application"
 
 # Ajustables por entorno. `django-internal` (cierre del pipeline, carga-scraper D2) usa 1 worker y un timeout largo;
 # el servicio público `django` conserva el default de 30 s.

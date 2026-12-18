@@ -192,17 +192,27 @@ v2) → `producto-agrupado` (reusa la forma de oferta de v2).
 
 ## Bloque 5 — Deploy (Hito 6 del front)
 
-- [ ] **BE-050** `docker compose` común con el front (nginx + Next + Django), solo nginx publica (B-70). Ver `docs/infraestructura.md`.
+- [x] **BE-050** `docker compose` común con el front (nginx + Next + Django), solo nginx publica (B-70). Ver `docs/infraestructura.md`.
+  - Issue #20, rama `feat/compose-comun`. Compose en `../compufinder-workspace/deploy/` (ADR 0011, decisión 2026-12-17).
+  - Hecho 2026-12-17: nginx + django + postgres 16 + `next`/`scraper` en profiles (faltan sus Dockerfiles);
+    `start-django.sh` sin `makemigrations`/`migrate` por defecto; `CMD` en el Dockerfile; gunicorn sin `--chdir`.
+  - Probado 2026-12-18 con Docker en WSL (proyecto desechable `cf-prueba`, base vacía, borrado con `down -v`):
+    `config` válido; postgres, django y django-internal healthy; `scrape-status/` 200 por nginx; `/api/revalidate` y
+    `/api/v1/internal/` 404 por nginx; endpoint interno 403 sin secreto; `sembrar_tiendas` OK; cierre de corrida 200.
+  - Deuda de `settings/prod.py` (junto a BE-053, HTTPS): cookies `Secure`, `SECURE_PROXY_SSL_HEADER`, `CSRF_TRUSTED_ORIGINS`.
+  - Depende de B-74 (throttle): detrás del BFF todo llega desde la IP de Next; eximir la red interna antes de producción.
+  - Done when: `docker compose -f deploy/docker-compose.yml config` válido y /api/v1 responde por nginx.
 - [x] **BE-051** Tabla `products_scraperun` (`ScrapeRun`, migración `0010`) y `scrape-status/` desde `finished_at`.
   - Spec: `../compufinder-workspace/specs/carga-scraper.md` §3.2, R9; issue #21, rama `feat/scrape-run`.
-  - Hecho 2026-12-18 (sin commit, sin `migrate`): defaults en la base (`status 'running'`, `stores '{}'`), CHECK de status.
+  - Hecho 2026-12-18 (sin `migrate`): defaults en la base (`status 'running'`, `stores '{}'`), CHECK de status.
     `scrape-status/` = `finished_at` de la última corrida `ok`/`partial` cerrada; respaldo al último `datetime_scraper`
     **solo si la tabla no tiene ninguna fila** (transición); con corridas pero ninguna cerrada devuelve `null`.
   - La parte del webhook de revalidación (antes en esta tarea) pasa al scraper (SC-032).
 - [x] **BE-064** Cierre del pipeline: `manage.py cerrar_corrida <id>` + `POST /api/v1/internal/scrape-runs/<id>/close/`
   (header `x-pipeline-secret`, env `PIPELINE_SECRET`, comparación en tiempo constante; 403 sin secreto o sin configurar,
   sin throttling). Spec `carga-scraper` R10, D2, B5. Hecho 2026-12-18: `products/pipeline.py`, tests `CerrarCorridaTests`.
-  - Gunicorn `timeout = 600`: el cierre corre dentro de la petición. nginx bloquea `/api/v1/internal/` (deploy/).
+  - El cierre corre dentro de la petición: servicio aparte `django-internal` (1 worker, `GUNICORN_TIMEOUT=900`, sin puertos);
+    el servicio público conserva 30 s. nginx bloquea `/api/v1/internal/` (deploy/). Un solo cierre a la vez (advisory lock).
 - [ ] **BE-052** Más populares para pre-generar (B-54, B-55).
 - [ ] **BE-053** HTTPS automatizado (hoy se edita `nginx.conf` a mano tras certbot).
 - [ ] **BE-054** Backups de PostgreSQL programados y probados (restore).
