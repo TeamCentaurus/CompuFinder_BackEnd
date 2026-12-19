@@ -23,3 +23,6 @@ ENV PATH="/Back_End_app/.venv/bin:$PATH"
 # Copia el script al contenedor y le da permisos de ejecución
 COPY start-django.sh /usr/local/bin/start-django.sh
 RUN chmod +x /usr/local/bin/start-django.sh
+
+# Arranque por defecto; `docker compose run --rm django python manage.py …` lo reemplaza para los comandos de gestión
+CMD ["start-django.sh"]

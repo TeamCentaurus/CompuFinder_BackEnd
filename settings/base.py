@@ -56,6 +56,9 @@ REST_FRAMEWORK = {
 # moneda-usd D2, R8: "Bajaron hoy" (`ordering=-price_drop`) ignora las bajas menores a este porcentaje.
 PRICE_DROP_MIN_PCT = Decimal('0.5')
 
+# carga-scraper D2: secreto del endpoint interno de cierre de corrida (header x-pipeline-secret). Vacío = deshabilitado.
+PIPELINE_SECRET = env('PIPELINE_SECRET', default='')
+
 SIMPLE_JWT = {
     'ACCESS_TOKEN_LIFETIME': timedelta(days=30),
     'REFRESH_TOKEN_LIFETIME': timedelta(days=30),
