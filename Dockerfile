@@ -24,5 +24,14 @@ ENV PATH="/Back_End_app/.venv/bin:$PATH"
 COPY start-django.sh /usr/local/bin/start-django.sh
 RUN chmod +x /usr/local/bin/start-django.sh
 
+# Usuario sin privilegios (UID fijo para poder alinear permisos de volúmenes). Solo es dueño de lo que escribe:
+# el destino de collectstatic (STATIC_ROOT = /var/www/html/static, volumen `staticfiles` del compose común). Un volumen
+# nombrado nuevo hereda dueño y permisos de este directorio de la imagen; el código queda de root, solo lectura.
+RUN groupadd --system --gid 10001 app \
+    && useradd --system --uid 10001 --gid app --no-create-home --shell /usr/sbin/nologin app \
+    && mkdir -p /var/www/html/static \
+    && chown app:app /var/www/html/static
+USER app
+
 # Arranque por defecto; `docker compose run --rm django python manage.py …` lo reemplaza para los comandos de gestión
 CMD ["start-django.sh"]
