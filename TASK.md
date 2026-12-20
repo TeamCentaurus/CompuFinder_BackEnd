@@ -56,14 +56,24 @@ v2) → `producto-agrupado` (reusa la forma de oferta de v2).
     (Amplify). Falta confirmar: (1) que la contraseña vieja no se reutilice en AWS ni en Airflow; (2) revocar en GCP
     la clave de cuenta de servicio (`scp-compufinder-*.json`), que además está dentro de imágenes Docker viejas.
 
-- [ ] **BE-002** Quitar `makemigrations` del arranque del contenedor
+- [x] **BE-002** Quitar `makemigrations` del arranque del contenedor
   - Ref: `start-django.sh`. Generar migraciones en producción crea archivos que no están en git y pueden divergir.
     Queda solo `migrate` (y mejor como paso explícito del deploy).
   - Done when: `start-django.sh` no corre `makemigrations`; las migraciones salen del repo.
+  - Hecho 2026-12-18 (lo resolvió BE-050): `start-django.sh` solo corre `migrate` con `RUN_MIGRATIONS=1` (default 0) y
+    `collectstatic`; sin `makemigrations` (verificado con grep).
 
-- [ ] **BE-003** Red: Django sin puerto público, admin y CORS (B-70, B-71, B-72)
+- [~] **BE-003** Red: Django sin puerto público, admin y CORS (B-70, B-71, B-72)
   - Ref: `docs/infraestructura.md` §3 y §5. Depende del deploy del front (mismo `docker compose`).
   - Done when: `8000` sin publicar; `/admin/` solo por túnel; CORS fuera; Postgres sin IPs de casa en `pg_hba.conf`.
+  - Hecho 2026-12-18 (sin commitear, rama `chore/red-y-backups`): CORS fuera (B-71): `corsheaders` fuera de
+    `INSTALLED_APPS`/`MIDDLEWARE`/settings y de `pyproject.toml`/`uv.lock`; tests `products/test_red.py` (B-71).
+    `docker-compose.yaml` aislado: `8000` solo en `127.0.0.1`; el compose común (`deploy/`) ya no publica `django`.
+  - Hecho en el repo meta (2026-12-19): (a) `/admin/` (B-72) con 404 en `deploy/nginx/default.conf` y túnel con
+    `deploy/docker-compose.admin.yml`. Pendiente:
+    (b) Throttle: detrás del BFF todo llega con la IP de Next; subir `CATALOG_ANON_THROTTLE` en `deploy/.env` o decidir
+    eximir la red interna (cambia la spec `catalogo-acceso-y-taxonomia` R2). (c) `pg_hba.conf` es de la VM/Terraform
+    (obsoleto por ADR 0011: Postgres ya es un contenedor sin puertos). (d) Probar con `next` levantado (profile `next`).
 
 - [~] **BE-006** 🔴 Migraciones de `products` no versionadas (bloquea BE-011)
   - En git solo está `products/migrations/__init__.py`: el `0001_initial` se genera **dentro del contenedor** en
@@ -215,7 +225,13 @@ v2) → `producto-agrupado` (reusa la forma de oferta de v2).
     el servicio público conserva 30 s. nginx bloquea `/api/v1/internal/` (deploy/). Un solo cierre a la vez (advisory lock).
 - [ ] **BE-052** Más populares para pre-generar (B-54, B-55).
 - [ ] **BE-053** HTTPS automatizado (hoy se edita `nginx.conf` a mano tras certbot).
-- [ ] **BE-054** Backups de PostgreSQL programados y probados (restore).
+- [~] **BE-054** Backups de PostgreSQL programados y probados (restore).
+  - Hecho 2026-12-18 (sin commitear): `backup/` (servicio `backup`: `loop.sh` diario a `BACKUP_TIME` Lima, `backup.sh`
+    con `pg_dump -Fc` + validación + retención, `restore-check.sh`, `restore.sh`, README con el
+    restore). Probado con un PostgreSQL 16 desechable local (backup, retención, restore-check, restore, bloqueo de la
+    base real sin `CONFIRM_OVERWRITE`). Docker no está disponible en WSL: la imagen y el compose no se construyeron.
+  - Servicio integrado por el lead en `deploy/docker-compose.yml`. Pendiente: probar el build con Docker; copia
+    fuera del host; alerta si falla.
 
 ---
 

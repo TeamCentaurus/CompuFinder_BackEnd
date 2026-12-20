@@ -65,7 +65,7 @@
 | `start-nginx.sh` | Arma `nginx.conf` desde la plantilla con `SERVER_NAME` y `DOMAIN` del `.env` |
 | `config/nginx/conf.d/nginx.conf.template` | Hoy activo: server `:80` → Django; bloque HTTPS comentado (se activa a mano) |
 | `config/gunicorn/conf.py` | 4 workers, 4 threads, `loglevel = 'debug'` |
-| `settings/base.py`, `dev.py`, `prod.py` | `DEBUG` por variable, `ALLOWED_HOSTS`, CORS con credenciales, base por `DB_*`, JWT 30 días |
+| `settings/base.py`, `dev.py`, `prod.py` | `DEBUG` por variable, `ALLOWED_HOSTS`, sin CORS (eliminado, BE-003), base por `DB_*`, JWT 30 días |
 
 Despliegue actual (de `terraform/readme.md`): `terraform apply` → configurar DNS → `docker compose build` →
 `up -d` → `up -d cerbot` → descomentar HTTPS en `nginx.conf` → `nginx -s reload`.

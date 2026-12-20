@@ -54,7 +54,7 @@ fila B-xx del contrato actualizada.
 
 ## Variables de entorno
 
-Lista en `.env.example` (`SECRET_KEY`, `DB_*`, `HOST`, `PORT`, `ALLOWED_HOSTS`, `CORS_ALLOWED_ORIGINS`,
+Lista en `.env.example` (`SECRET_KEY`, `DB_*`, `HOST`, `PORT`, `ALLOWED_HOSTS`,
 `SERVER_NAME`, `DOMAIN`, `EMAIL`, …). **Nunca leer, imprimir ni commitear `.env`**, la clave de cuenta de servicio
 de GCP (`scp-compufinder-*.json`) ni el estado de Terraform (`*.tfstate`, `*.tfvars`).
 

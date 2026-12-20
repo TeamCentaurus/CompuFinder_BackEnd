@@ -35,7 +35,6 @@ INSTALLED_APPS = [
     'rest_framework_simplejwt',
     'django_filters',
     'products',
-    'corsheaders',
 ]
 
 
@@ -47,7 +46,7 @@ REST_FRAMEWORK = {
         'rest_framework.permissions.IsAuthenticated',
     ),
     # Catálogo público (spec catalogo-acceso-y-taxonomia R2): límite por IP mientras Django tenga puerto público.
-    # Ojo con BE-003: detrás del BFF todas las peticiones llegan desde el servidor de Next (una sola IP).
+    # Ojo: detrás del BFF todas las peticiones llegan desde el servidor de Next (una sola IP): ver BE-003 en TASK.md.
     'DEFAULT_THROTTLE_RATES': {
         'anon': env('CATALOG_ANON_THROTTLE', default='100/min'),
     },
@@ -69,7 +68,6 @@ SIMPLE_JWT = {
 }
 
 MIDDLEWARE = [
-    'corsheaders.middleware.CorsMiddleware',
     'django.middleware.security.SecurityMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
