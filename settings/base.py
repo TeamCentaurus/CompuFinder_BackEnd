@@ -34,6 +34,7 @@ INSTALLED_APPS = [
     'rest_framework',
     'rest_framework_simplejwt',
     'django_filters',
+    'rest_framework_api_key',  # api-keys D1: da `AbstractAPIKey`; su tabla propia queda sin uso (usamos products.ApiKey)
     'products',
 ]
 
@@ -48,8 +49,17 @@ REST_FRAMEWORK = {
     # Catálogo público (spec catalogo-acceso-y-taxonomia R2): límite por IP mientras Django tenga puerto público.
     # Ojo: detrás del BFF todas las peticiones llegan desde el servidor de Next (una sola IP): ver BE-003 en TASK.md.
     'DEFAULT_THROTTLE_RATES': {
+        # api-keys B4: por IP, solo cuenta los intentos con clave ausente o inválida (los 401); no habilita pedidos sin clave.
         'anon': env('CATALOG_ANON_THROTTLE', default='100/min'),
     },
+}
+
+# api-keys D1: el cliente manda `X-Api-Key: <clave>` (Django lo ve como HTTP_X_API_KEY); no choca con `Authorization: Bearer` (JWT).
+API_KEY_CUSTOM_HEADER = 'HTTP_X_API_KEY'
+# api-keys D3, R3: cuota por clave según su `tier`.
+API_KEY_THROTTLE_RATES = {
+    'first-party': env('API_KEY_THROTTLE_FIRST_PARTY', default='2000/min'),
+    'external': env('API_KEY_THROTTLE_EXTERNAL', default='60/min'),
 }
 
 # moneda-usd D2, R8: "Bajaron hoy" (`ordering=-price_drop`) ignora las bajas menores a este porcentaje.

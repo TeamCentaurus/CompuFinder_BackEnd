@@ -14,9 +14,9 @@ from rest_framework.generics import ListAPIView, RetrieveAPIView
 from rest_framework.pagination import LimitOffsetPagination
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
-from rest_framework.throttling import AnonRateThrottle
 from rest_framework.views import APIView
 
+from .api_keys import ApiKeyAuthentication, ApiKeyRateThrottle
 from .catalog import SERIES_MAX_LIMIT, CatalogOrderingFilter, catalog_queryset, offer_ordering, price_series
 from .filters import CatalogFilter, ProductNameFilter
 from .models import Brand, Category, Company, OfferClick, Price, Product, ScrapeRun, Stock
@@ -37,15 +37,16 @@ from .serializers import (
 
 class PublicCatalogMixin:
     """
-    Catálogo de solo lectura y sin login (spec catalogo-acceso-y-taxonomia, R1/R2, H-01 del contrato).
+    Catálogo de solo lectura y sin login de usuario (spec catalogo-acceso-y-taxonomia, R1/R2, H-01 del contrato).
 
-    - Sin clases de autenticación: un token inválido o vencido se ignora en vez de dar 401 (E3).
-    - `AnonRateThrottle` con el límite `anon` de settings (`CATALOG_ANON_THROTTLE`, 100/min por IP).
+    Spec api-keys (BE-067, D2): todo pedido necesita `X-Api-Key`; sin clave o con una inválida → 401 (el mismo mensaje
+    en todos los casos). El JWT de usuario no se usa aquí (un `Authorization: Bearer` se ignora, B2). La cuota es por
+    clave y según su `tier` (R3, D3); los 401 cuentan por IP con el límite `anon` (B4).
     """
 
-    authentication_classes = []
-    permission_classes = [AllowAny]
-    throttle_classes = [AnonRateThrottle]
+    authentication_classes = [ApiKeyAuthentication]
+    permission_classes = [AllowAny]  # la autenticación ya rechaza con 401 lo que no trae clave válida
+    throttle_classes = [ApiKeyRateThrottle]
 
 
 LIMA = ZoneInfo('America/Lima')

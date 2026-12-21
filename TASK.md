@@ -233,6 +233,25 @@ v2) → `producto-agrupado` (reusa la forma de oferta de v2).
   - Servicio integrado por el lead en `deploy/docker-compose.yml`. Pendiente: probar el build con Docker; copia
     fuera del host; alerta si falla.
 
+## Bloque 6 — Beta en AWS (specs aprobadas 2026-12-20) · rama `feat/beta-esquema-y-api-keys`
+
+Todas sin `migrate` (migraciones `0011` y `0012` generadas y revisadas). Hecho 2026-12-21 (sin commitear).
+
+- [x] **BE-066** Columna `products_product.mpn` varchar(80) NULL; `extract_mpn(store, name, mpn)` usa `normalize(mpn)` y la regex como respaldo.
+  - Spec: `../compufinder-workspace/specs/mpn-producto.md` (R5, R6). Done when: E1, E5, E6 con test (`Be066MpnTests`); contratos actualizados.
+- [x] **BE-068** Columna `products_product.image_source` varchar(300) NULL. Spec: `imagenes-s3.md` (D1). Done when: columna nullable con test
+  (`Be068ImageSourceTests`); `image_url` sigue devolviendo `image` tal cual; B-61/B-73 anotadas en el contrato.
+- [x] **BE-071** `products_product.group_source` (CHECK `mpn|llm|manual`, NULL) y tabla `products_matchdecision` (caché del LLM, R8) en el admin;
+  el admin pone `group_source='manual'` al cambiar el grupo y en "Separar y fijar". Spec: `homologacion-productos.md` (D2, D3).
+  Done when: `Be071HomologacionTests`; diccionario en `contrato-datos.md`.
+- [x] **BE-065** `sembrar_tiendas` con CompuVision (USD). Spec: `tienda-compuvision.md` (E1). Done when: `Be065CompuVisionTests`.
+- [x] **BE-067** API keys: `djangorestframework-api-key` 3.1, modelo `products.ApiKey` (+ `tier`, `last_used_at`), header `X-Api-Key`, 401 sin clave,
+  cuota por clave (2000/min first-party, 60/min external), 401 por IP (B4), `crear_api_key` y admin. Spec: `api-keys.md` (D1–D3, R1–R7).
+  Done when: `Be067ApiKeysTests` (E1–E5, E8, B1–B4); contrato (B-74 ✅, fila **B-89**) y `contrato-datos` actualizados.
+  - Despliegue: T-924 (front) va **junto** con BE-067. Crear la clave del front con
+    `uv run python manage.py crear_api_key frontend-<entorno> --tier first-party` (la imprime una vez) y cargarla como `DJANGO_API_KEY`.
+  - Los tests del catálogo ahora mandan una clave (`PublicCatalogTestCase`); los `assertNumQueries` suman 1 por la búsqueda de la clave.
+
 ---
 
 ## Done

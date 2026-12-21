@@ -10,12 +10,13 @@ STORES = {
     'MemoryKings': 'USD',
     'Impacto': 'PEN',
     'CGS Computer': 'PEN',
+    'CompuVision': 'USD',  # spec tienda-compuvision (BE-065): publica en US$
 }
 
 
 class Command(BaseCommand):
     """
-    Crea o corrige las 4 tiendas con su `price_base_currency` (spec moneda-usd D1). Idempotente (upsert por `name`).
+    Crea o corrige las tiendas canónicas con su `price_base_currency` (spec moneda-usd D1). Idempotente (upsert por `name`).
     Correr en el deploy, después de `migrate` y antes de la primera carga del scraper (la base arranca vacía, ADR 0016).
     """
 

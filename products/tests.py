@@ -1,11 +1,13 @@
 from datetime import date, datetime, timezone
 from decimal import Decimal
+from django.utils.timezone import now as timezone_now
 
+from django.conf import settings
 from django.contrib.auth.models import User
 from django.urls import reverse
 from rest_framework.test import APITestCase
 
-from products.models import Brand, Category, Company, Price, Product, Stock
+from products.models import ApiKey, Brand, Category, Company, Price, Product, Stock
 
 
 class StockListBE005Tests(APITestCase):
@@ -95,6 +97,10 @@ def insert_like_airflow(table, name):
 class PublicCatalogTestCase(APITestCase):
     def setUp(self):
         cache.clear()  # el throttling guarda contadores en la caché; cada test empieza de cero
+        # api-keys D2: todo pedido a /api/v1/ necesita clave; los tests usan una `first-party` creada por test.
+        self.api_key_obj, self.api_key = ApiKey.objects.create_key(name="tests", tier="first-party",
+                                                               last_used_at=timezone_now())
+        self.client.credentials(HTTP_X_API_KEY=self.api_key)
 
 
 class AccesoPublicoTests(PublicCatalogTestCase):
@@ -119,8 +125,8 @@ class AccesoPublicoTests(PublicCatalogTestCase):
         self.assertEqual(ok.status_code, 200)
         self.assertEqual(missing.status_code, 404)
 
-    def test_e3_token_invalido_no_da_401(self):
-        self.client.credentials(HTTP_AUTHORIZATION="Bearer token-invalido")
+    def test_e3_token_invalido_no_da_401(self):  # B2: el Bearer se ignora; manda la API key
+        self.client.credentials(HTTP_X_API_KEY=self.api_key, HTTP_AUTHORIZATION="Bearer token-invalido")
         self.client.cookies["access_token"] = "token-vencido"
 
         for name, kwargs in [
@@ -140,22 +146,13 @@ class AccesoPublicoTests(PublicCatalogTestCase):
     def test_e3_prices_y_stock_con_token_invalido_no_dan_401(self):
         Price.objects.create(code_id="P1", price_usd=Decimal("1.00"), price_pen=Decimal("3.70"))
         Stock.objects.create(code_id="P1", stock=1)
-        self.client.credentials(HTTP_AUTHORIZATION="Bearer token-invalido")
+        self.client.credentials(HTTP_X_API_KEY=self.api_key, HTTP_AUTHORIZATION="Bearer token-invalido")
 
         for name in ("price-list", "stock-list"):
             with self.subTest(endpoint=name):
                 response = self.client.get(reverse(name), {"code": "P1"})
                 self.assertEqual(response.status_code, 200)
 
-    def test_b5_mas_de_100_peticiones_por_minuto_da_429_con_retry_after(self):
-        url = reverse("scrape-status")
-        for _ in range(100):
-            self.assertEqual(self.client.get(url).status_code, 200)
-
-        response = self.client.get(url)
-
-        self.assertEqual(response.status_code, 429)
-        self.assertIn("Retry-After", response)
 
 
 class TaxonomiaListasTests(PublicCatalogTestCase):
@@ -215,7 +212,7 @@ class TaxonomiaListasTests(PublicCatalogTestCase):
             Category.objects.create(name=f"Categoria {i}")
         url = reverse("category-list")
 
-        with self.assertNumQueries(1):
+        with self.assertNumQueries(2):  # clave + lista
             response = self.client.get(url)
 
         self.assertEqual(len(response.data), 12)
@@ -687,7 +684,7 @@ class EstadisticasPrecioTests(PriceStatsTestCase):
             self.prices(p, (lima(19), "100"), (lima(20), "90"))
         self.refresh()
 
-        with self.assertNumQueries(2):  # count + página
+        with self.assertNumQueries(3):  # clave + count + página
             response = self.list()
 
         self.assertEqual(len(response.data["results"]), 5)
@@ -1030,15 +1027,16 @@ class OfertasApiTests(ProductoAgrupadoTestCase):
     def test_b7_throttling_en_clicks(self):
         self.product("P1")
         url = reverse("offer-click", args=["P1"])
-        for _ in range(100):
-            self.client.post(url)
+        with override_settings(API_KEY_THROTTLE_RATES={"first-party": "100/min", "external": "60/min"}):
+            for _ in range(100):
+                self.client.post(url)
 
-        self.assertEqual(self.client.post(url).status_code, 429)
+            self.assertEqual(self.client.post(url).status_code, 429)
 
     def test_detalle_con_grupo_en_consultas_fijas(self):
         self.grouped()
 
-        with self.assertNumQueries(2):
+        with self.assertNumQueries(3):  # clave + oferta + grupo
             self.client.get(reverse("product-detail", args=["I1"]))
 
 
@@ -1166,7 +1164,7 @@ class HomePreciosTests(PriceStatsTestCase):
             self.history(f"P{i}", {19: "100", 20: "90"})
         self.refresh()
 
-        with self.assertNumQueries(3):  # count + página + series
+        with self.assertNumQueries(4):  # clave + count + página + series
             self.list(include="series")
 
     def test_e10_origen_del_precio(self):
@@ -1542,6 +1540,7 @@ class PriceDropFilterTests(MonedaUsdTestCase):
     """B-88: filtro `price_drop` para "Bajaron hoy"; `ordering=-price_drop` ordena pero no filtra (R8)."""
 
     def setUp(self):
+        super().setUp()
         mk = self.offer("MK1", self.memory, "160.00", "608.00")
         self.history(mk, (19, "176.00", "668.80"), (20, "160.00", "608.00"))  # E8: -9,09 %
         cgs = self.offer("CGS1", self.cgs, "283.00", "1050.00", source="fx", fx_rate=Decimal("3.71"),
@@ -1784,3 +1783,346 @@ class CerrarCorridaTests(PublicCatalogTestCase):
         for _ in range(105):
             response = self.client.post(self.url(run.pk), headers={"x-pipeline-secret": "s3creto"})
         self.assertEqual(response.status_code, 409)  # nunca 429
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Specs mpn-producto (BE-066), imagenes-s3 (BE-068), homologacion-productos (BE-071), tienda-compuvision (BE-065)
+# ---------------------------------------------------------------------------------------------------------------
+
+from products.models import MatchDecision
+
+
+class Be066MpnTests(ProductoAgrupadoTestCase):
+    def test_e1_columna_mpn_nullable_y_las_filas_sin_mpn_quedan_null(self):
+        with connection.cursor() as cursor:  # el scraper inserta con SQL sin conocer la columna (ADR 0006)
+            cursor.execute(
+                "INSERT INTO products_product (code, company_id, brand_id, category_id, price_usd, price_pen, "
+                "group_locked) VALUES ('SQL1', %s, %s, %s, 10, 37, false)",
+                [self.cyc.pk, self.wd.pk, self.ssd.pk])
+            cursor.execute("UPDATE products_product SET mpn = 'PS-TPT-1200FNFAGG-3' WHERE code = 'SQL1'")
+        field = Product._meta.get_field("mpn")
+
+        self.assertEqual((field.null, field.max_length), (True, 80))
+        self.assertEqual(Product.objects.get(code="SQL1").mpn, "PS-TPT-1200FNFAGG-3")
+        self.product("C1", company=self.cyc, brand=self.wd, category=self.ssd)
+        self.assertIsNone(Product.objects.get(code="C1").mpn)
+
+    def test_e5_mpn_de_la_columna_agrupa_aunque_cambien_mayusculas_y_guiones(self):
+        self.product("C1", "300", company=self.cyc, brand=self.wd, category=self.ssd, name="SSD uno sin regex")
+        self.product("I1", "310", company=self.imp, brand=self.wd, category=self.ssd, name="SSD otro sin regex")
+        Product.objects.filter(code="C1").update(mpn="BX80715-12700KF")
+        Product.objects.filter(code="I1").update(mpn="bx8071512700kf")
+
+        self.agrupar()
+
+        self.assertIsNotNone(self.group_of("C1"))
+        self.assertEqual(self.group_of("C1"), self.group_of("I1"))
+
+    def test_e5_la_columna_manda_sobre_la_regex_del_nombre(self):
+        self.assertEqual(extract_mpn("impacto", "Algo (wds100t3b0e)", "WDS-OTRO-1"), "wdsotro1")
+
+    def test_e6_sin_mpn_en_la_columna_se_agrupa_por_la_regex_del_nombre(self):
+        self.product("C1", "300", company=self.cyc, brand=self.wd, category=self.ssd,
+                     name="SSD 1TB WESTERN DIGITAL BLUE SN580 (PN:WDS100T3B0E)")
+        self.product("I1", "310", company=self.imp, brand=self.wd, category=self.ssd,
+                     name="Unidad Ssd Western Digital Blue 1tb (wds100t3b0e) Nvme")
+
+        self.agrupar()
+
+        self.assertIsNotNone(self.group_of("C1"))
+        self.assertEqual(self.group_of("C1"), self.group_of("I1"))
+
+    def test_r4_mpn_de_la_columna_demasiado_corto_cae_a_la_regex(self):
+        self.assertEqual(extract_mpn("cyccomputer", "X (PN:WDS100T3B0E)", "V3"), "wds100t3b0e")
+        self.assertIsNone(extract_mpn("sercoplus", "Sin regla", "V3"))
+        self.assertIsNone(extract_mpn("sercoplus", "Sin regla", None))
+
+    def test_r6_grupo_fijado_a_mano_no_se_mueve_por_un_mpn_nuevo(self):
+        self.product("C1", "300", company=self.cyc, brand=self.wd, category=self.ssd, name="SSD uno")
+        self.product("I1", "310", company=self.imp, brand=self.wd, category=self.ssd, name="SSD otro")
+        manual = ProductGroup.objects.create(brand=self.wd, category=self.ssd)
+        Product.objects.filter(code="C1").update(mpn="WDS100T3B0E", group=manual, group_locked=True)
+        Product.objects.filter(code="I1").update(mpn="WDS100T3B0E")
+
+        self.agrupar()
+
+        self.assertEqual(self.group_of("C1"), manual.pk)
+        self.assertIsNone(self.group_of("I1"))
+
+
+class Be068ImageSourceTests(MonedaUsdTestCase):
+    def test_d1_image_source_nullable_y_el_upsert_sql_sin_ella_funciona(self):
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "INSERT INTO products_product (code, company_id, brand_id, category_id, price_usd, price_pen, "
+                "group_locked) VALUES ('SQL2', %s, %s, %s, 10, 37, false)",
+                [self.shopper.pk, self.asus.pk, self.gpu.pk])
+        field = Product._meta.get_field("image_source")
+
+        self.assertEqual((field.null, field.max_length), (True, 300))
+        self.assertIsNone(Product.objects.get(code="SQL2").image_source)
+
+    def test_image_url_de_la_api_devuelve_image_tal_cual(self):
+        product = self.offer("IMG", self.shopper, "10", "37.5", image="https://img.compufinder.pe/products/ab.jpg",
+                             image_source="https://cdn.tienda/foto.jpg")
+        response = self.client.get(reverse("product-detail", args=[product.code]))
+
+        self.assertEqual(response.data["image_url"], "https://img.compufinder.pe/products/ab.jpg")
+        self.assertNotIn("image_source", response.data)
+
+
+class Be071HomologacionTests(ProductoAgrupadoTestCase):
+    def test_d2_group_source_nullable_con_check_mpn_llm_manual(self):
+        self.product("C1", company=self.cyc, brand=self.wd, category=self.ssd)
+        self.assertIsNone(Product.objects.get(code="C1").group_source)
+        for value in ("mpn", "llm", "manual", None):
+            Product.objects.filter(code="C1").update(group_source=value)
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            Product.objects.filter(code="C1").update(group_source="otro")
+
+    def test_d3_matchdecision_defaults_en_la_base_y_par_unico(self):
+        self.product("C1", company=self.cyc, brand=self.wd, category=self.ssd)
+        self.product("I1", company=self.imp, brand=self.wd, category=self.ssd)
+        with connection.cursor() as cursor:  # el scraper escribe con SQL (ADR 0006)
+            cursor.execute(
+                "INSERT INTO products_matchdecision (offer_code, candidate_code, match, confidence, model, "
+                "offer_name_hash, candidate_name_hash) VALUES ('C1', 'I1', true, 0.915, 'modelo-x', 'h1', 'h2')")
+        decision = MatchDecision.objects.get()
+
+        self.assertEqual((decision.match, decision.confidence, decision.reason), (True, Decimal("0.915"), ""))
+        self.assertIsNotNone(decision.decided_at)
+        self.assertIsNone(decision.offer_mpn)
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            MatchDecision.objects.create(offer_id="C1", candidate_id="I1", match=False, confidence=Decimal("0.5"),
+                                         model="m", offer_name_hash="a", candidate_name_hash="b")
+
+    def test_d3_confianza_fuera_de_0_a_1_la_rechaza_la_base(self):
+        self.product("C1", company=self.cyc, brand=self.wd, category=self.ssd)
+        self.product("I1", company=self.imp, brand=self.wd, category=self.ssd)
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            MatchDecision.objects.create(offer_id="C1", candidate_id="I1", match=True, confidence=Decimal("1.5"),
+                                         model="m", offer_name_hash="a", candidate_name_hash="b")
+
+    def test_d2_admin_pone_group_source_manual_al_fijar_un_grupo(self):
+        admin_user = User.objects.create_superuser("admin2", "a@a.a", "x")
+        self.client.force_login(admin_user)
+        self.product("C1", company=self.cyc, brand=self.wd, category=self.ssd)
+        group = ProductGroup.objects.create(brand=self.wd, category=self.ssd)
+        product = Product.objects.get(code="C1")
+        form = {f: getattr(product, f) if getattr(product, f) is not None else "" for f in
+                ["code", "name", "link", "image", "price_usd", "price_pen", "discount", "stock"]}
+        form.update({"company": self.cyc.pk, "brand": self.wd.pk, "category": self.ssd.pk, "group": group.pk,
+                     "datetime_scraper_0": "2025-01-20", "datetime_scraper_1": "05:00:00",
+                     "discount_status": "unknown", "price_usd_source": "store"})
+
+        response = self.client.post(reverse("admin:products_product_change", args=["C1"]), form)
+
+        self.assertEqual(response.status_code, 302)
+        product.refresh_from_db()
+        self.assertEqual((product.group_locked, product.group_source), (True, "manual"))
+
+    def test_d2_accion_separar_y_fijar_pone_manual(self):
+        admin_user = User.objects.create_superuser("admin3", "a@a.a", "x")
+        self.client.force_login(admin_user)
+        self.product("C1", company=self.cyc, brand=self.wd, category=self.ssd)
+
+        self.client.post(reverse("admin:products_product_changelist"),
+                         {"action": "separar_y_fijar", "_selected_action": ["C1"]})
+
+        product = Product.objects.get(code="C1")
+        self.assertEqual((product.group_locked, product.group_source), (True, "manual"))
+
+    def test_d3_matchdecision_se_ve_en_el_admin(self):
+        admin_user = User.objects.create_superuser("admin4", "a@a.a", "x")
+        self.client.force_login(admin_user)
+
+        self.assertEqual(self.client.get(reverse("admin:products_matchdecision_changelist")).status_code, 200)
+
+
+class Be065CompuVisionTests(PublicCatalogTestCase):
+    def test_e1_sembrar_tiendas_dos_veces_deja_una_sola_compuvision_en_usd(self):
+        for _ in range(2):
+            call_command("sembrar_tiendas", stdout=StringIO())
+
+        self.assertEqual(Company.objects.filter(name="CompuVision").count(), 1)
+        self.assertEqual(Company.objects.get(name="CompuVision").price_base_currency, "USD")
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Spec specs/api-keys.md (BE-067)
+# ---------------------------------------------------------------------------------------------------------------
+
+from datetime import timedelta as _timedelta
+
+from products.api_keys import _FailedKeyThrottle as FailedKeyThrottle
+
+from django.utils import timezone as dj_timezone
+
+MSG_401 = "Invalid or missing API key."
+
+
+class Be067ApiKeysTests(PublicCatalogTestCase):
+    url = property(lambda self: reverse("category-list"))
+
+    def get(self, key=None, **extra):
+        client = APIClient()
+        if key is not None:
+            extra["HTTP_X_API_KEY"] = key
+        return client.get(self.url, **extra)
+
+    def test_e1_clave_first_party_activa_da_200_y_cuenta_contra_esa_clave(self):
+        response = self.get(self.api_key)
+
+        self.assertEqual(response.status_code, 200)
+
+    def test_d2_sin_clave_da_401_con_el_mismo_mensaje(self):
+        response = self.get()
+
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.json()["detail"], MSG_401)
+        self.assertIn("WWW-Authenticate", response)
+
+    def test_d2_todos_los_endpoints_publicos_piden_clave(self):
+        client = APIClient()
+        for name, kwargs in [("product-list", {}), ("product-discount", {}), ("product-name", {}),
+                             ("product-detail", {"args": ["P1"]}), ("company-list", {}), ("brand-list", {}),
+                             ("category-list", {}), ("scrape-status", {}), ("price-list", {}), ("stock-list", {}),
+                             ("offer-detail", {"args": ["P1"]})]:
+            with self.subTest(endpoint=name):
+                self.assertEqual(client.get(reverse(name, **kwargs)).status_code, 401)
+        self.assertEqual(client.post(reverse("offer-click", args=["P1"])).status_code, 401)
+
+    def test_e2_inexistente_inactiva_o_vencida_dan_el_mismo_401(self):
+        revoked, revoked_key = ApiKey.objects.create_key(name="r", tier="first-party")
+        ApiKey.objects.filter(pk=revoked.pk).update(revoked=True)
+        _, expired_key = ApiKey.objects.create_key(name="v", tier="first-party",
+                                                   expiry_date=dj_timezone.now() - _timedelta(seconds=1))
+        prefix, _, secret = self.api_key.partition(".")
+        for label, key in [("inexistente", "abcdefgh." + "x" * 32), ("revocada", revoked_key),
+                           ("vencida", expired_key), ("secreto distinto", f"{prefix}.{'y' * 32}")]:
+            with self.subTest(caso=label):
+                response = self.get(key)
+                self.assertEqual(response.status_code, 401)
+                self.assertEqual(response.json(), {"detail": MSG_401})
+
+    def test_b3_clave_con_vencimiento_futuro_funciona(self):
+        _, key = ApiKey.objects.create_key(name="f", tier="first-party",
+                                           expiry_date=dj_timezone.now() + _timedelta(days=1))
+
+        self.assertEqual(self.get(key).status_code, 200)
+
+    def test_b1_header_mal_formado_da_401_nunca_500(self):
+        for value in ["", " ", "sin-punto", "." , " " + self.api_key, self.api_key + " ", "a b.c", "\xe9.\xe9"]:
+            with self.subTest(valor=value):
+                self.assertEqual(self.get(value).status_code, 401)
+
+    def test_e3_clave_external_que_supera_su_limite_da_429_y_otra_clave_no_se_afecta(self):
+        _, external = ApiKey.objects.create_key(name="ext", tier="external")
+        with override_settings(API_KEY_THROTTLE_RATES={"first-party": "2000/min", "external": "3/min"}):
+            for _ in range(3):
+                self.assertEqual(self.get(external).status_code, 200)
+
+            limited = self.get(external)
+
+            self.assertEqual(limited.status_code, 429)
+            self.assertIn("Retry-After", limited)
+            self.assertEqual(self.get(self.api_key).status_code, 200)  # otra clave, otro contador
+
+    def test_d3_limites_por_defecto_por_tier(self):
+        self.assertEqual(settings.API_KEY_THROTTLE_RATES, {"first-party": "2000/min", "external": "60/min"})
+
+    def test_e4_dos_clientes_con_la_misma_ip_y_claves_distintas_tienen_contadores_propios(self):
+        _, other = ApiKey.objects.create_key(name="otro", tier="first-party")
+        with override_settings(API_KEY_THROTTLE_RATES={"first-party": "2/min", "external": "60/min"}):
+            for _ in range(2):
+                self.assertEqual(self.get(self.api_key, REMOTE_ADDR="10.0.0.1").status_code, 200)
+
+            self.assertEqual(self.get(self.api_key, REMOTE_ADDR="10.0.0.1").status_code, 429)
+            self.assertEqual(self.get(other, REMOTE_ADDR="10.0.0.1").status_code, 200)
+
+    def test_b4_muchos_intentos_invalidos_desde_una_ip_dan_429(self):
+        with mock.patch.object(FailedKeyThrottle, "THROTTLE_RATES", {"anon": "5/min"}):
+            codes = [self.get("mala.clave", REMOTE_ADDR="10.9.9.9").status_code for _ in range(7)]
+
+        self.assertEqual(codes[:5], [401] * 5)
+        self.assertEqual(codes[5:], [429, 429])
+
+    def test_b4_los_pedidos_con_clave_valida_no_cuentan_en_el_limite_por_ip(self):
+        with mock.patch.object(FailedKeyThrottle, "THROTTLE_RATES", {"anon": "2/min"}):
+            codes = [self.get(self.api_key, REMOTE_ADDR="10.8.8.8").status_code for _ in range(5)]
+
+        self.assertEqual(codes, [200] * 5)
+
+    def test_b2_bearer_invalido_junto_a_una_clave_valida_se_ignora(self):
+        response = self.get(self.api_key, HTTP_AUTHORIZATION="Bearer basura")
+
+        self.assertEqual(response.status_code, 200)
+
+    def test_e5_comando_imprime_la_clave_una_vez_y_en_la_base_solo_queda_el_hash(self):
+        out = StringIO()
+
+        call_command("crear_api_key", "frontend", "--tier", "first-party", stdout=out)
+
+        key = out.getvalue().strip().splitlines()[-1]
+        stored = ApiKey.objects.get(name="frontend")
+        self.assertEqual(stored.tier, "first-party")
+        self.assertEqual(stored.prefix, key.partition(".")[0])
+        self.assertNotIn(key.partition(".")[2], stored.hashed_key)
+        self.assertNotIn(key.partition(".")[2], stored.id)
+        self.assertEqual(self.get(key).status_code, 200)
+
+    def test_r5_comando_con_expiracion_y_tier_obligatorio(self):
+        call_command("crear_api_key", "temporal", "--tier", "external", "--expira", "2030-01-31", stdout=StringIO())
+
+        self.assertEqual(ApiKey.objects.get(name="temporal").expiry_date.date(), date(2030, 1, 31))
+        with self.assertRaises(CommandError):
+            call_command("crear_api_key", "x", "--tier", "external", "--expira", "31/01/2030", stdout=StringIO())
+        with self.assertRaises(CommandError):
+            call_command("crear_api_key", "x", stdout=StringIO())
+
+    def test_r6_last_used_at_se_actualiza_como_mucho_una_vez_por_minuto(self):
+        key_obj, key = ApiKey.objects.create_key(name="uso", tier="first-party")
+
+        self.get(key)
+        key_obj.refresh_from_db()
+        first = key_obj.last_used_at
+        self.get(key)
+        key_obj.refresh_from_db()
+
+        self.assertIsNotNone(first)
+        self.assertEqual(key_obj.last_used_at, first)  # dentro del minuto: sin escritura
+        ApiKey.objects.filter(pk=key_obj.pk).update(last_used_at=first - _timedelta(minutes=2))
+        self.get(key)
+        key_obj.refresh_from_db()
+        self.assertGreater(key_obj.last_used_at, first - _timedelta(minutes=1))
+
+    def test_r7_no_se_guarda_la_clave_en_texto(self):
+        stored = ApiKey.objects.get(pk=self.api_key_obj.pk)
+
+        self.assertNotIn(self.api_key.partition(".")[2], stored.hashed_key)
+        self.assertTrue(stored.hashed_key.startswith("sha512$$"))
+
+    def test_tabla_con_tier_por_defecto_en_la_base_y_check(self):
+        with connection.cursor() as cursor:
+            cursor.execute("INSERT INTO products_apikey (id, prefix, hashed_key, created, name, revoked) "
+                           "VALUES ('p.h', 'p', 'h', now(), 'sql', false)")
+        self.assertEqual(ApiKey.objects.get(pk="p.h").tier, "external")
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            ApiKey.objects.filter(pk="p.h").update(tier="otro")
+
+    @override_settings(PIPELINE_SECRET="s3creto")
+    def test_e8_endpoint_interno_no_acepta_la_api_key_ni_la_necesita(self):
+        run = ScrapeRun.objects.create(started_at=LAST_SCRAPE, status="ok")
+        url = reverse("scrape-run-close", args=[run.pk])
+        client = APIClient()
+
+        sin_secreto = client.post(url, HTTP_X_API_KEY=self.api_key)
+        con_secreto = client.post(url, HTTP_X_PIPELINE_SECRET="s3creto")
+
+        self.assertEqual(sin_secreto.status_code, 403)  # la API key no da acceso interno
+        self.assertNotEqual(con_secreto.status_code, 401)  # el secreto propio sigue valiendo sin API key
+
+    def test_r4_endpoints_de_jwt_auth_no_piden_api_key(self):
+        response = APIClient().post("/api/v1/auth/user/register/", {})
+
+        self.assertEqual(response.status_code, 400)  # validación del registro, no el 401 de la API key

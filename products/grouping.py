@@ -30,8 +30,14 @@ def normalize(text):
     return re.sub(r'[^a-z0-9]', '', (text or '').lower())
 
 
-def extract_mpn(store_slug, name):
-    """MPN normalizado según la regla de la tienda, o `None` (R2, B3, B4)."""
+def extract_mpn(store_slug, name, mpn=None):
+    """
+    MPN normalizado, o `None` (R2, B3, B4). Spec mpn-producto R5: si la columna `mpn` (la que publica la tienda) tiene
+    un valor válido, manda; si no, respaldo: la regex del nombre de esa tienda (filas viejas).
+    """
+    column = normalize(mpn)
+    if len(column) >= MIN_MPN_LENGTH:
+        return column
     pattern = MPN_PATTERNS.get(store_slug)
     if not pattern or not name:
         return None
@@ -69,7 +75,7 @@ class Plan:
 def load_offers():
     rows = catalog_queryset().values(
         'code', 'company_id', 'company__slug', 'brand_id', 'category_id', 'name', 'price_pen', 'is_current',
-        'group_id', 'group_locked',
+        'group_id', 'group_locked', 'mpn',
     )
     offers = []
     for r in rows:
@@ -78,7 +84,7 @@ def load_offers():
             category_id=r['category_id'], name=r['name'] or '', price_pen=r['price_pen'],
             is_current=r['is_current'], group_id=r['group_id'], group_locked=r['group_locked'],
         )
-        offer.mpn = extract_mpn(offer.store, offer.name)
+        offer.mpn = extract_mpn(offer.store, offer.name, r['mpn'])
         offer.nname = normalize(offer.name)
         offers.append(offer)
     return offers
