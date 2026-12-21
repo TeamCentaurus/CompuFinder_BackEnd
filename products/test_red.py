@@ -1,10 +1,10 @@
 """BE-003: red. Django solo lo alcanza el servidor de Next (BFF), así que no hay CORS para el navegador (B-71)."""
 from django.conf import settings
 from django.urls import reverse
-from rest_framework.test import APITestCase
+from products.tests import PublicCatalogTestCase
 
 
-class SinCorsTests(APITestCase):
+class SinCorsTests(PublicCatalogTestCase):
     def test_b71_corsheaders_no_esta_instalado(self):
         self.assertNotIn("corsheaders", settings.INSTALLED_APPS)
         self.assertFalse([m for m in settings.MIDDLEWARE if "corsheaders" in m])

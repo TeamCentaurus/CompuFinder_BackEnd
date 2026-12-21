@@ -2,10 +2,12 @@ from django.db import models
 from django.db.models import Value
 from django.db.models.functions import Now
 from django.utils import timezone
+from rest_framework_api_key.models import AbstractAPIKey
 # from django.contrib.postgres.indexes import GinIndex
 
 
 BASE_CURRENCIES = [('USD', 'US$'), ('PEN', 'S/')]
+GROUP_SOURCES = [('mpn', 'Código de fabricante'), ('llm', 'LLM'), ('manual', 'Manual (admin)')]
 USD_SOURCES = [('store', 'Publicado por la tienda'), ('fx', 'Calculado con el tipo de cambio')]
 
 
@@ -66,6 +68,11 @@ class Product(models.Model):
     name = models.CharField(max_length= 200,null=True, blank=True)
     link = models.CharField(max_length= 300, null=True, blank=True)
     image = models.CharField(max_length= 300, null=True, blank=True)
+    # URL de la imagen en la tienda (spec imagenes-s3 D1): `image` pasa a guardar la URL de la CDN. Lo escribe el
+    # scraper; nullable para el upsert con SQL (ADR 0006).
+    image_source = models.CharField(max_length=300, null=True, blank=True)
+    # MPN tal como lo publica la tienda, sin normalizar (spec mpn-producto R2). Lo escribe el scraper; nullable (ADR 0006).
+    mpn = models.CharField(max_length=80, null=True, blank=True)
     price_usd = models.DecimalField(decimal_places = 2, max_digits=10)
     price_pen =models.DecimalField(decimal_places = 2, max_digits=10)
     # Origen del US$ (spec moneda-usd R2, R3, §4.1). El scraper las escribe; `db_default` para el upsert sin ellas.
@@ -82,6 +89,9 @@ class Product(models.Model):
                               related_name='products')
     # Corrección manual (R8): el comando no toca productos fijados.
     group_locked = models.BooleanField(default=False, db_default=False)
+    # Quién decidió el grupo (spec homologacion-productos D2): mpn | llm | manual. Lo escribe el scraper
+    # (`homologar`) y el admin (`manual`); nullable para el upsert con SQL (ADR 0006).
+    group_source = models.CharField(max_length=10, choices=GROUP_SOURCES, null=True, blank=True)
 
     def __str__(self):
         return f'{self.name} | {self.category} | {self.brand} | {self.company}'
@@ -95,7 +105,11 @@ class Product(models.Model):
            # Último scrape de cada tienda para la vigencia (spec products-list-v2 R3)
            models.Index(fields=['company', 'datetime_scraper'], name='product_company_scraper_index'),
        ]
-       constraints = fx_fields_constraint('product')
+       constraints = fx_fields_constraint('product') + [
+           models.CheckConstraint(condition=models.Q(group_source__isnull=True)
+                                  | models.Q(group_source__in=['mpn', 'llm', 'manual']),
+                                  name='product_group_source_check'),
+       ]
        # Búsqueda (spec products-list-v2 R9, R10): índice GIN trigram sobre lower(products_unaccent(name)),
        # creado con SQL en la migración 0004 (Django no expresa índices sobre funciones propias con opclass).
        # GinIndex(fields=['name'], name='product_name_trigram_index'), # habilitar en postgrest CREATE EXTENSION IF NOT EXISTS pg_trgm;
@@ -114,6 +128,61 @@ class ProductGroup(models.Model):
 
     def __str__(self):
         return f'{self.mpn or f"manual-{self.pk}"} | {self.brand} | {self.category}'
+
+
+class MatchDecision(models.Model):
+    """
+    Caché de decisiones del LLM en la homologación (spec homologacion-productos D3, R8). El scraper escribe un
+    registro por par (oferta, candidato) con SQL (upsert); el backend solo lo muestra en el admin.
+
+    Un par no se vuelve a preguntar mientras `name_hash` y `mpn` de ambos no cambien (R8, B5): la oferta se
+    reevalúa si el hash del nombre o el MPN de cualquiera de los dos difieren de lo guardado.
+    """
+    offer = models.ForeignKey('products.Product', on_delete=models.CASCADE, to_field='code', db_column='offer_code',
+                              related_name='match_decisions')
+    candidate = models.ForeignKey('products.Product', on_delete=models.CASCADE, to_field='code',
+                                  db_column='candidate_code', related_name='+')
+    match = models.BooleanField()
+    confidence = models.DecimalField(decimal_places=3, max_digits=4)  # 0–1
+    model = models.CharField(max_length=80)
+    reason = models.CharField(max_length=300, blank=True, default='', db_default='')
+    # Foto de lo que se juzgó, para invalidar (R8): sha256 hex del nombre normalizado y MPN crudo, de cada lado.
+    offer_name_hash = models.CharField(max_length=64)
+    candidate_name_hash = models.CharField(max_length=64)
+    offer_mpn = models.CharField(max_length=80, null=True, blank=True)
+    candidate_mpn = models.CharField(max_length=80, null=True, blank=True)
+    decided_at = models.DateTimeField(db_default=Now())
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['offer', 'candidate'], name='matchdecision_pair_unique'),
+            models.CheckConstraint(condition=models.Q(confidence__gte=0) & models.Q(confidence__lte=1),
+                                   name='matchdecision_confidence_check'),
+        ]
+        indexes = [models.Index(fields=['candidate'], name='matchdecision_candidate_index')]
+
+    def __str__(self):
+        return f'{self.offer_id} ~ {self.candidate_id} | {self.match} ({self.confidence})'
+
+
+class ApiKey(AbstractAPIKey):
+    """
+    Clave de un cliente de `/api/v1/` (spec api-keys, BE-067). Solo se guarda el hash (sha512 de la clave, que es de
+    alta entropía); la clave completa se muestra una vez al crearla. `revoked` y `expiry_date` son los de la librería
+    `djangorestframework-api-key` (D1), equivalentes al `is_active`/`expires_at` del borrador de la spec.
+    """
+    TIERS = [('first-party', 'first-party'), ('external', 'external')]
+
+    tier = models.CharField(max_length=20, choices=TIERS, default='external', db_default='external')
+    # R6: se actualiza como máximo una vez por minuto.
+    last_used_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta(AbstractAPIKey.Meta):
+        abstract = False
+        constraints = [
+            models.CheckConstraint(condition=models.Q(tier__in=['first-party', 'external']),
+                                   name='apikey_tier_check'),
+        ]
 
 
 class OfferClick(models.Model):
