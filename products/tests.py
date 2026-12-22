@@ -1239,13 +1239,13 @@ from products.models import ExchangeRate
 
 
 class MonedaUsdTestCase(PriceStatsTestCase):
-    """Tiendas del §3 de la spec: CGS e Impacto fijan el precio en S/; Computer Shopper y MemoryKings, en US$."""
+    """Tiendas en S/ (CGS y una ficticia que también publica US$) y en US$ (Computer Shopper y MemoryKings)."""
 
     @classmethod
     def setUpTestData(cls):
         super().setUpTestData()
         cls.cgs = Company.objects.create(name="CGS Computer", price_base_currency="PEN")
-        cls.impacto = Company.objects.create(name="Impacto", price_base_currency="PEN")
+        cls.soles = Company.objects.create(name="Tienda Soles", price_base_currency="PEN")
         cls.shopper = Company.objects.create(name="Computer Shopper")
         cls.memory = Company.objects.create(name="MemoryKings")
 
@@ -1306,14 +1306,14 @@ class Be060EsquemaTests(MonedaUsdTestCase):
             Company.objects.create(name="Mala", price_base_currency="EUR")
 
     def test_sembrar_tiendas_crea_y_corrige_la_moneda_base_e_es_idempotente(self):
-        Company.objects.filter(name="Impacto").update(price_base_currency="USD")  # tienda creada por el scraper
+        Company.objects.create(name="Impacto", price_base_currency="PEN")  # como la sembró la versión anterior (BE-078)
 
         for _ in range(2):
             call_command("sembrar_tiendas", stdout=StringIO())
 
         bases = dict(Company.objects.values_list("name", "price_base_currency"))
-        self.assertEqual((bases["CGS Computer"], bases["Impacto"]), ("PEN", "PEN"))
-        self.assertEqual((bases["Computer Shopper"], bases["MemoryKings"]), ("USD", "USD"))
+        self.assertEqual(bases["CGS Computer"], "PEN")
+        self.assertEqual((bases["Computer Shopper"], bases["MemoryKings"], bases["Impacto"]), ("USD", "USD", "USD"))
         self.assertEqual(Company.objects.filter(name="Impacto").count(), 1)
 
     def test_r5_refrescar_falla_si_una_tienda_con_fx_no_es_pen(self):
@@ -1350,8 +1350,8 @@ class Be061EstadisticasMonedaBaseTests(MonedaUsdTestCase):
         self.assertEqual(self.codes(self.list(ordering="-price_drop"))[0], "MK1")
         self.assertIsNone(Product.objects.get(code="CGS1").stats.price_last_changed_at)
 
-    def test_e7_impacto_cambia_su_tc_pero_no_su_precio_en_soles(self):
-        imp = self.offer("IMP1", self.impacto, "234.35", "808.50")
+    def test_e7_tienda_en_soles_cambia_su_tc_pero_no_su_precio_en_soles(self):
+        imp = self.offer("IMP1", self.soles, "234.35", "808.50")
         self.history(imp, (19, "231.00", "808.50"), (20, "234.35", "808.50"))
         self.refresh()
 
@@ -1359,6 +1359,18 @@ class Be061EstadisticasMonedaBaseTests(MonedaUsdTestCase):
 
         self.assertEqual(data["stats_currency"], "PEN")
         self.assertEqual((data["price_change_1d_pen"], data["price_change_1d_pct"]), ("0.00", "0.00"))
+        self.assertIsNone(data["price_last_changed_at"])
+
+    def test_e7b_impacto_cambia_su_tasa_pero_no_su_precio_en_dolares(self):
+        call_command("sembrar_tiendas", stdout=StringIO())
+        imp = self.offer("IMP7B", Company.objects.get(name="Impacto"), "231.00", "796.95")
+        self.history(imp, (19, "231.00", "808.50"), (20, "231.00", "796.95"))
+        self.refresh()
+
+        data = self.detail("IMP7B")
+
+        self.assertEqual(data["stats_currency"], "USD")
+        self.assertEqual((data["price_change_1d_usd"], data["price_change_1d_pct"]), ("0.00", "0.00"))
         self.assertIsNone(data["price_last_changed_at"])
 
     def test_e8_memorykings_baja_en_dolares(self):
@@ -1446,8 +1458,8 @@ class Be061EstadisticasMonedaBaseTests(MonedaUsdTestCase):
         self.assertEqual([(p["price_usd_source"], p["fx_rate"]) for p in points], [("store", None), ("fx", "3.7456")])
 
     def test_at_min_90d_y_below_avg_en_la_moneda_de_estadistica(self):
-        # Impacto: soles bajando hasta su mínimo; los US$ suben (cambió su TC): sigue "en su mínimo" en soles.
-        imp = self.offer("IMP1", self.impacto, "240.00", "800.00")
+        # Tienda en soles: bajando hasta su mínimo; los US$ suben (cambió su TC): sigue "en su mínimo" en soles.
+        imp = self.offer("IMP1", self.soles, "240.00", "800.00")
         self.history(imp, *[(day, str(230 + day), str(900 - 5 * day)) for day in range(13, 20)], (20, "240.00", "800.00"))
         self.refresh()
 
@@ -1476,7 +1488,7 @@ class Be062Be063ApiTests(MonedaUsdTestCase):
     def test_b_company_list_expone_la_moneda_base(self):
         rows = {row["name"]: row["price_base_currency"] for row in self.client.get(reverse("company-list")).data}
 
-        self.assertEqual((rows["CGS Computer"], rows["Impacto"], rows["MemoryKings"]), ("PEN", "PEN", "USD"))
+        self.assertEqual((rows["CGS Computer"], rows["Tienda Soles"], rows["MemoryKings"]), ("PEN", "PEN", "USD"))
 
     def test_be063_ofertas_de_tiendas_con_distinta_moneda_base_traen_sus_estadisticas(self):
         group = ProductGroup.objects.create(mpn="abc1234", brand=self.asus, category=self.gpu)
@@ -1512,7 +1524,7 @@ class Be062Be063ApiTests(MonedaUsdTestCase):
 
     def test_be063_detalle_con_dos_tiendas_en_consultas_fijas(self):
         group = ProductGroup.objects.create(mpn="abc1234", brand=self.asus, category=self.gpu)
-        for code, company in (("A1", self.cgs), ("B1", self.memory), ("C1", self.impacto), ("D1", self.shopper)):
+        for code, company in (("A1", self.cgs), ("B1", self.memory), ("C1", self.soles), ("D1", self.shopper)):
             self.history(self.offer(code, company, "100.00", "380.00"), (19, "100.00", "380.00"),
                          (20, "100.00", "380.00"))
         Product.objects.filter(code__in=["A1", "B1", "C1", "D1"]).update(group=group)

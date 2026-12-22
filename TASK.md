@@ -245,6 +245,7 @@ Todas sin `migrate` (migraciones `0011` y `0012` generadas y revisadas). Hecho 2
   el admin pone `group_source='manual'` al cambiar el grupo y en "Separar y fijar". Spec: `homologacion-productos.md` (D2, D3).
   Done when: `Be071HomologacionTests`; diccionario en `contrato-datos.md`.
 - [x] **BE-065** `sembrar_tiendas` con CompuVision (USD). Spec: `tienda-compuvision.md` (E1). Done when: `Be065CompuVisionTests`.
+- [x] **BE-078** Moneda base de Impacto `PEN` → `USD` en `sembrar_tiendas`. Spec: `moneda-usd.md` (D1, E7b). Sin migración; en cada base: `sembrar_tiendas` y `refrescar_estadisticas`.
 - [x] **BE-067** API keys: `djangorestframework-api-key` 3.1, modelo `products.ApiKey` (+ `tier`, `last_used_at`), header `X-Api-Key`, 401 sin clave,
   cuota por clave (2000/min first-party, 60/min external), 401 por IP (B4), `crear_api_key` y admin. Spec: `api-keys.md` (D1–D3, R1–R7).
   Done when: `Be067ApiKeysTests` (E1–E5, E8, B1–B4); contrato (B-74 ✅, fila **B-89**) y `contrato-datos` actualizados.

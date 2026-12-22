@@ -8,7 +8,7 @@ from products.models import Company
 STORES = {
     'Computer Shopper': 'USD',
     'MemoryKings': 'USD',
-    'Impacto': 'PEN',
+    'Impacto': 'USD',  # BE-078: fija el precio en US$; su web calcula los soles con su tasa
     'CGS Computer': 'PEN',
     'CompuVision': 'USD',  # spec tienda-compuvision (BE-065): publica en US$
 }

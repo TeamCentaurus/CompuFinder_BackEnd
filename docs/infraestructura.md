@@ -169,7 +169,7 @@ Después de `migrate` y **antes de la primera carga del scraper** (la base arran
 uv run python manage.py sembrar_tiendas   # idempotente: crea/corrige las 5 tiendas con su price_base_currency
 ```
 
-Nombres exactos: "Computer Shopper", "MemoryKings" y "CompuVision" = USD; "Impacto" y "CGS Computer" = PEN. `refrescar_estadisticas`
+Nombres exactos: "Computer Shopper", "MemoryKings", "Impacto" y "CompuVision" = USD; "CGS Computer" = PEN. `refrescar_estadisticas`
 falla con mensaje claro si una tienda con filas `fx` no es `PEN` (R5).
 
 ## Paso de deploy: API key del front (spec `api-keys`, BE-067)
