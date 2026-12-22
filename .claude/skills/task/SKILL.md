@@ -18,7 +18,7 @@ Argumentos: `$ARGUMENTS` (uno o más IDs, p. ej. `BE-003`). Si está vacío, tom
 
 ## 2. Implementar
 
-- Una tarea: directamente o con el subagente `backend-implementer`.
+- Una tarea a la vez, implementada directamente.
 - Tests primero, desde la spec (`test_e1_…`, `test_b2_…`).
 - Columnas nuevas compatibles con los `INSERT` del scraper.
 

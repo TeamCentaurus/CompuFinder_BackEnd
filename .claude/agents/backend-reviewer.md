@@ -1,6 +1,6 @@
 ---
 name: backend-reviewer
-description: Revisa cambios (git diff) del backend contra la spec, el contrato B-xx del front y las reglas del repo, sin editar nada. Usar después de backend-implementer o antes de commitear.
+description: Revisa cambios (git diff) del backend contra la spec, el contrato B-xx del front y las reglas del repo, sin editar nada. Usar al terminar una tarea, antes de commitear.
 tools: Read, Bash, Grep, Glob
 model: sonnet
 ---
