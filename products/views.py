@@ -4,7 +4,7 @@ from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from django.conf import settings
-from django.db.models import Count, Max
+from django.db.models import Count, Max, Q
 from django.db.models.functions import TruncDate
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework.exceptions import NotFound
@@ -17,7 +17,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from .api_keys import ApiKeyAuthentication, ApiKeyRateThrottle
-from .catalog import SERIES_MAX_LIMIT, CatalogOrderingFilter, catalog_queryset, offer_ordering, price_series
+from .catalog import SERIES_MAX_LIMIT, CatalogOrderingFilter, catalog_queryset, offer_ordering, price_series, with_is_current
 from .filters import CatalogFilter, ProductNameFilter
 from .models import Brand, Category, Company, OfferClick, Price, Product, ScrapeRun, Stock
 from .pipeline import CLOSABLE_STATUSES, RunInProgress, RunNotClosable, RunNotFound, close_run
@@ -211,8 +211,8 @@ class TaxonomyListView(PublicCatalogMixin, ListAPIView):
     """
     Base de company-list, brand-list y category-list (spec catalogo-acceso-y-taxonomia R7, R8).
 
-    Lista simple sin paginar: `id`, `name`, `slug`, `product_count`. `product_count` cuenta todos los productos,
-    con o sin stock (D4), en la misma consulta. Orden por `name`/`product_count` (± ), por defecto `name`.
+    Lista simple sin paginar: `id`, `name`, `slug`, `product_count`. `product_count` cuenta solo los productos
+    vigentes, como `products-list` (BE-075), con o sin stock (D4), en la misma consulta. Orden por `name`/`product_count` (± ), por defecto `name`.
     """
     model = None
     filter_backends = [OrderingFilter]
@@ -221,7 +221,8 @@ class TaxonomyListView(PublicCatalogMixin, ListAPIView):
 
     def get_queryset(self):
         # related_name de las FK de Product hacia Company/Brand/Category es 'Product'
-        return self.model.objects.annotate(product_count=Count('Product'))
+        current = with_is_current(Product.objects.all()).filter(is_current=True).values('pk')
+        return self.model.objects.annotate(product_count=Count('Product', filter=Q(Product__in=current)))
 
 
 class ProductCompany(TaxonomyListView):

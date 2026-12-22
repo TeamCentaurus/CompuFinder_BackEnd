@@ -252,6 +252,54 @@ Todas sin `migrate` (migraciones `0011` y `0012` generadas y revisadas). Hecho 2
     `uv run python manage.py crear_api_key frontend-<entorno> --tier first-party` (la imprime una vez) y cargarla como `DJANGO_API_KEY`.
   - Los tests del catálogo ahora mandan una clave (`PublicCatalogTestCase`); los `assertNumQueries` suman 1 por la búsqueda de la clave.
 
+### Producción y homologación · rama `feat/produccion-y-grupo-nombre`
+
+- [~] **BE-069** Settings de producción (R4) y copia de los backups a S3 (R5); compose de la Lightsail (R2, R3) en `deploy/` (meta).
+  - Spec: `../compufinder-workspace/specs/despliegue-beta.md` (R3–R5, E3, E4, E6).
+  - Done when: `check --deploy` sin avisos críticos; E3, E4 y E6 verificados en la Lightsail.
+  - Hecho 2026-12-21 (parte de este repo): `settings/prod.py` (proxy https, cookies `Secure`, `ALLOWED_HOSTS` sin `*`, logs a
+    stdout; `check --deploy` deja W004 y W008 a propósito, motivo en `prod.py`), cookies JWT `Secure`, `backup/` sube a
+    `BACKUP_S3_URI` (salida 4 si falla) con AWS CLI 2.44.6. Tests `products/test_produccion.py`; imagen probada con un
+    PostgreSQL desechable sin red.
+  - Falta: compose y nginx en `deploy/`, `.env.example`, y verificar E3, E4 y E6 en la Lightsail.
+- [ ] **BE-070** Workflow de GitHub Actions: tests, build y push de la imagen de Django a ECR con OIDC (R1).
+  - Spec: `despliegue-beta.md`. Espera la cuenta AWS (A6, A13).
+  - Done when: al mergear a `main` queda en ECR la imagen etiquetada con el SHA.
+- [ ] **BE-072** Retirar `agrupar_productos` del cierre de corrida (R12).
+  - Spec: `homologacion-productos.md`. Solo cuando SC-050 corra en producción.
+  - Done when: el cierre de corrida no corre el comando; el admin de grupos sigue igual.
+- [x] **BE-073** Columna `products_productgroup.name` varchar(200) NULL sin default (D7, opción b); editable y buscable en el admin.
+  - Spec: `homologacion-productos.md` (D7, tarea 2b). Sin cambios de API. La escribe el scraper al crear el grupo (SC-050/051).
+  - Done when: `check`, `test` y `makemigrations --check` verdes.
+  - Hecho 2026-12-21 (sin commitear, sin `migrate`): migración `0013_productgroup_name`, tests `products/test_grupo_nombre.py`.
+- [ ] **BE-074** Filtro `price_verdict` en la lista de productos, con la fórmula y el umbral de `lib/price-verdict.ts` del front.
+  - Spec: `../compufinder-workspace/specs/frontend/home.md` (H6, H7). **Espera spec aprobada** (hoy `borrador`); falta su fila B.
+  - Done when: spec aprobada, filtro con tests y fila del contrato con su nombre real.
+- [x] **BE-075** `product_count` de `category-list`, `brand-list` y `company-list` cuenta solo productos vigentes (B-04, B-05, B-06).
+  - Spec: `catalogo-acceso-y-taxonomia.md` (R7, D4: con o sin stock); vigente = `products-list-v2.md` R3.
+  - Done when: el conteo coincide con `products-list`, los de 0 siguen saliendo, una sola consulta, `check`/`test` verdes.
+  - Hecho 2026-12-21 (sin commitear): `with_is_current` en `products/catalog.py`, compartida con el catálogo;
+    tests `products/test_taxonomia.py`. Sin cambios de forma ni de nombres en la API.
+
+---
+
+- [x] **BE-076** Un backup con productos no se restauraba: `products_unaccent` dependía del `search_path`, que `pg_restore` deja vacío.
+  - Spec: `despliegue-beta.md` (E6). Migración `0014_unaccent_sin_search_path` (reversible; el índice no se reconstruye).
+  - Done when: `restore-check.sh` y `restore.sh` terminan ok con datos; test con `search_path` vacío.
+  - Hecho 2026-12-21 (sin commitear, sin `migrate` local): tests `products/test_restauracion.py`; probado en Docker desechable.
+    Además, `control_socket_disable` en `config/gunicorn/conf.py` (error de gunicorn 27 en cada arranque).
+  - Falta: aplicar 0014 antes de sacar el primer backup real. Un dump hecho antes de 0014 corta `restore.sh` y
+    `restore-check.sh` al llegar a ese índice.
+
+---
+
+- [x] **BE-077** Reintentar los backups que no llegaron a S3 (aprobada por el dueño 2026-12-21).
+  - Spec: `despliegue-beta.md` (R5). Done when: pendientes se reintentan el mismo día y en las corridas siguientes; la
+    retención no deja crecer el disco; tests con doble de `aws`.
+  - Hecho 2026-12-21 (sin commitear): marca `<dump>.uploaded`, `backup.sh upload-only`, reintentos en `loop.sh`
+    (`BACKUP_UPLOAD_RETRIES`, `BACKUP_UPLOAD_RETRY_WAIT`); un pendiente vencido se borra con error en el log.
+    Tests `products/test_backup_reintentos.py`.
+
 ---
 
 ## Done

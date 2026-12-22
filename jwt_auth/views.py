@@ -25,7 +25,7 @@ class CustomTokenObtainPairView(TokenObtainPairView):
             key='access_token',
             value=access_token,
             httponly=True,
-            secure=False,  # Cambia a True en producción
+            secure=settings.SESSION_COOKIE_SECURE,  # BE-069: True en producción
             samesite='Lax'  # Ajusta según tus necesidades
         )
         
@@ -41,7 +41,7 @@ class CustomTokenRefreshView(TokenRefreshView):
                 key='refresh_token',
                 value=refresh_token,
                 httponly=True,
-                secure=False,  # Cambia a True en producción
+                secure=settings.SESSION_COOKIE_SECURE,  # BE-069: True en producción
                 samesite='Lax'  # Ajusta según tus necesidades
             )
         

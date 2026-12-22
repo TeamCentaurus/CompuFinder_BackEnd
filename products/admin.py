@@ -53,8 +53,8 @@ class ProductInline(admin.TabularInline):
 @admin.register(ProductGroup)
 class ProductGroupAdmin(admin.ModelAdmin):
     """Grupos: los automáticos tienen `mpn`; para unir a mano, crear un grupo sin `mpn` y asignarlo en cada producto."""
-    list_display = ('id', 'mpn', 'brand', 'category', 'created_at')
-    search_fields = ('mpn',)
+    list_display = ('id', 'name', 'mpn', 'brand', 'category', 'created_at')
+    search_fields = ('name', 'mpn')
     list_filter = ('category',)
     inlines = [ProductInline]
 

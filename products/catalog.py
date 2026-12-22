@@ -70,18 +70,21 @@ def _group_stores_with_stock():
     )
 
 
+def with_is_current(queryset):
+    """Anota `is_current` (R3): la única definición de "vigente", para el catálogo y los conteos de taxonomía."""
+    return queryset.annotate(store_last_scrape=Subquery(_store_last_scrape())).annotate(
+        is_current=Case(
+            When(datetime_scraper__gte=F('store_last_scrape') - CURRENT_WINDOW, then=Value(True)),
+            default=Value(False),
+            output_field=BooleanField(),
+        )
+    )
+
+
 def catalog_queryset():
     """Productos con `is_current`, `in_stock` y estadísticas (R3, R4 de products-list-v2; §3 de estadisticas-precio)."""
     return (
-        Product.objects.select_related('category', 'brand', 'company', 'stats')
-        .annotate(store_last_scrape=Subquery(_store_last_scrape()))
-        .annotate(
-            is_current=Case(
-                When(datetime_scraper__gte=F('store_last_scrape') - CURRENT_WINDOW, then=Value(True)),
-                default=Value(False),
-                output_field=BooleanField(),
-            )
-        )
+        with_is_current(Product.objects.select_related('category', 'brand', 'company', 'stats'))
         .annotate(
             # R4 y D3: `stock` NULL cuenta como sin stock.
             in_stock=Case(
