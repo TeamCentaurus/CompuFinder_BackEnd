@@ -18,7 +18,7 @@ interna (BFF). El scraper (`../pc-scraper-workspace`) escribe las tablas con SQL
 | `../compufinder-workspace/docs/contrato-scraper.md` | Qué escribe el scraper en `products_*` | Antes de tocar el modelo |
 | `docs/infraestructura.md` | VM, Docker, nginx, PostgreSQL, red y secretos (describe GCP: obsoleto, ver ADR 0011) | Antes de tocar deploy o seguridad |
 | `.claude/rules/` | Reglas de código por tema (`django`, `api-contract`, `security`) | Se cargan solas |
-| `.claude/agents/`, `.claude/skills/` | `backend-implementer`, `backend-reviewer` y `/task BE-0xx` | — |
+| `.claude/agents/`, `.claude/skills/` | `backend-reviewer` y `/task BE-0xx` | — |
 
 ## Stack
 
