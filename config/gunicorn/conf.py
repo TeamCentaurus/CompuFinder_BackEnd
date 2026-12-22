@@ -15,5 +15,9 @@ workers = int(os.environ.get('GUNICORN_WORKERS', 4))  # Adjust based on your ser
 worker_connections = 1000
 threads = 4
 
+# BE-076: gunicorn 27 abre por defecto un socket de control en $HOME/.gunicorn y el usuario de la imagen no tiene home
+# (error en cada arranque). No se usa `gunicornc`, así que se desactiva.
+control_socket_disable = True
+
 # certfile = "/etc/letsencrypt/live/your_domain.com/fullchain.pem"
 # keyfile = "/etc/letsencrypt/live/your_domain.com/privkey.pem"

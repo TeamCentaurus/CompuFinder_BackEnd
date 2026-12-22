@@ -122,12 +122,15 @@ class ProductGroup(models.Model):
     `mpn` es el código de fabricante normalizado; `null` en grupos creados a mano desde el admin.
     """
     mpn = models.CharField(max_length=80, unique=True, null=True, blank=True)
+    # Nombre único del producto homologado (homologacion-productos D7): lo pone el scraper al crear el grupo y se edita
+    # en el admin. NULL = todavía sin nombre. Sin default: el scraper escribe con SQL.
+    name = models.CharField(max_length=200, null=True, blank=True)
     brand = models.ForeignKey('products.Brand', on_delete=models.PROTECT, related_name='groups')
     category = models.ForeignKey('products.Category', on_delete=models.PROTECT, related_name='groups')
     created_at = models.DateTimeField(auto_now_add=True)
 
     def __str__(self):
-        return f'{self.mpn or f"manual-{self.pk}"} | {self.brand} | {self.category}'
+        return f'{self.name or self.mpn or f"manual-{self.pk}"} | {self.brand} | {self.category}'
 
 
 class MatchDecision(models.Model):

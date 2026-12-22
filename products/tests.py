@@ -83,7 +83,7 @@ OFFER_STATS_FIELDS = [
 def make_product(code, company, brand, category):
     return Product.objects.create(
         code=code, name=f"Producto {code}", company=company, brand=brand, category=category,
-        price_usd=Decimal("100.00"), price_pen=Decimal("370.00"),
+        price_usd=Decimal("100.00"), price_pen=Decimal("370.00"), datetime_scraper=timezone_now(),
     )
 
 
