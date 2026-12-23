@@ -12,16 +12,42 @@ class ProductNameFilter(filters.FilterSet):
 # Catálogo v2 (spec products-list-v2 R6–R9, R14; parámetros en §3)
 # ---------------------------------------------------------------------------------------------------------------
 
+from decimal import Decimal
+
+from django import forms
 from django.conf import settings
 from django.db.models import Q
 
-from .catalog import normalize_query, search_text, similarity
+from .catalog import (
+    PRICE_VERDICTS,
+    best_offer_condition,
+    normalize_query,
+    search_text,
+    similarity,
+    with_price_verdict,
+)
 
 TRUE_FALSE = (('true', 'true'), ('false', 'false'))
 
 
 class CharInFilter(filters.BaseInFilter, filters.CharFilter):
     """Varios valores separados por coma: `brand=asus,msi` (OR)."""
+
+
+class VerdictListField(forms.CharField):
+    """`low,best`. El parámetro presente y vacío, o con un valor desconocido, es inválido (filtros-home R6, B3)."""
+
+    def to_python(self, value):
+        if value is None:  # parámetro ausente
+            return None
+        verdicts = value.split(',')
+        if not set(verdicts) <= set(PRICE_VERDICTS):
+            raise forms.ValidationError(f'Valores permitidos: {", ".join(PRICE_VERDICTS)}.')
+        return verdicts
+
+
+class VerdictFilter(filters.Filter):
+    field_class = VerdictListField
 
 
 class CatalogFilter(filters.FilterSet):
@@ -36,6 +62,11 @@ class CatalogFilter(filters.FilterSet):
     # moneda-usd R8 (B-88): "Bajaron hoy" = vigentes con baja de al menos PRICE_DROP_MIN_PCT % vs. ayer.
     price_drop = filters.ChoiceFilter(choices=TRUE_FALSE, method='filter_price_drop')
     at_min_90d = filters.ChoiceFilter(choices=TRUE_FALSE, method='filter_at_min_90d')  # home-precios R2
+    # filtros-home (B-90 a B-92)
+    price_verdict = VerdictFilter(method='filter_price_verdict', required=False)
+    price_drop_min_pct = filters.NumberFilter(method='filter_price_drop_min_pct', min_value=Decimal('0.5'),
+                                              max_value=Decimal('100'), decimal_places=2)
+    best_offer = filters.ChoiceFilter(choices=TRUE_FALSE, method='filter_best_offer')
     # ChoiceFilter y no BooleanFilter: un valor inválido (`in_stock=talvez`) debe dar 400 (B8), no ignorarse.
     in_stock = filters.ChoiceFilter(choices=TRUE_FALSE, method='filter_in_stock')
     has_discount = filters.ChoiceFilter(choices=TRUE_FALSE, method='filter_has_discount')
@@ -56,6 +87,17 @@ class CatalogFilter(filters.FilterSet):
 
     def filter_at_min_90d(self, queryset, name, value):
         return queryset.filter(at_min_90d=(value == 'true'))
+
+    def filter_price_verdict(self, queryset, name, value):
+        return with_price_verdict(queryset).filter(verdict__in=value)
+
+    def filter_price_drop_min_pct(self, queryset, name, value):
+        # filtros-home R3: sin día anterior (`price_change_1d_pct` nulo) no entra.
+        return queryset.filter(is_current=True, stats__price_change_1d_pct__lte=-value)
+
+    def filter_best_offer(self, queryset, name, value):
+        best = best_offer_condition()
+        return queryset.filter(best) if value == 'true' else queryset.exclude(best)
 
     def filter_has_discount(self, queryset, name, value):
         # R6: con descuento = discount_status true y discount < 0 (fracción negativa).
