@@ -1,0 +1,100 @@
+# BE-070 (spec despliegue-beta R1, A6, A13): tests en cada PR. Al mergear a `main`, además build y push de las imágenes
+# a ECR con OIDC (sin claves). Al publicar un release no se construye: la imagen ya probada recibe la etiqueta de
+# versión (ADR 0015). Necesita la variable `AWS_REGION` y el secret `AWS_ROLE_ARN` (secret y no variable: el repo es
+# público). Sin `AWS_REGION` la publicación se salta.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: compufinder
+          POSTGRES_USER: compufinder
+          POSTGRES_PASSWORD: solo-para-ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U compufinder" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      # Valores ficticios: solo sirven contra el Postgres desechable de este job.
+      SECRET_KEY: clave-ficticia-solo-para-los-tests-de-ci-no-usar-fuera
+      DB_NAME: compufinder
+      DB_USER: compufinder
+      DB_PASSWORD: solo-para-ci
+      HOST: localhost
+      PORT: "5432"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.9.5" # la misma del Dockerfile
+      - run: uv sync --locked
+      - run: uv run python manage.py check
+      - run: uv run python manage.py makemigrations --check --dry-run
+      - run: uv run python manage.py test
+
+  publish:
+    needs: test
+    if: github.event_name != 'pull_request' && vars.AWS_REGION != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write # token OIDC para asumir el rol de AWS
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          mask-aws-account-id: true # repo público: no mostrar el número de cuenta en los logs
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@4e2d8e39d7a39068ab482ed3757ebcfbe06f5e47 # v2.2.1
+      - name: Build y push de compufinder-django
+        if: github.event_name == 'push'
+        env:
+          IMAGE: ${{ steps.ecr.outputs.registry }}/compufinder-django
+        run: |
+          docker build -t "$IMAGE:$GITHUB_SHA" .
+          docker push "$IMAGE:$GITHUB_SHA"
+      - name: Build y push de compufinder-backup
+        if: github.event_name == 'push'
+        env:
+          IMAGE: ${{ steps.ecr.outputs.registry }}/compufinder-backup
+        run: |
+          docker build -t "$IMAGE:$GITHUB_SHA" backup
+          docker push "$IMAGE:$GITHUB_SHA"
+      - name: Etiquetar con la versión las imágenes de ese commit
+        if: github.event_name == 'release'
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+          VERSION: ${{ github.event.release.tag_name }}
+        run: |
+          # En un release, GITHUB_SHA es el commit de la etiqueta. Se comprueban las dos antes de etiquetar alguna.
+          images="compufinder-django compufinder-backup"
+          for name in $images; do
+            if ! docker buildx imagetools inspect "$REGISTRY/$name:$GITHUB_SHA" > /dev/null; then
+              echo "::error::No se encontró $name:$GITHUB_SHA en ECR. El release $VERSION tiene que apuntar a un commit de main ya publicado."
+              exit 1
+            fi
+          done
+          for name in $images; do
+            # --prefer-index=false: copia el manifiesto tal cual (mismo digest que la imagen probada).
+            docker buildx imagetools create --prefer-index=false -t "$REGISTRY/$name:$VERSION" "$REGISTRY/$name:$GITHUB_SHA"
+          done
