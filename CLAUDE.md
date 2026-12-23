@@ -45,7 +45,7 @@ uv run python manage.py makemigrations --check --dry-run   # ¿faltan migracione
 uv run python manage.py showmigrations                     # estado de migraciones
 uv run python manage.py runserver 127.0.0.1:8000           # API local (en WSL)
 uv run python manage.py refrescar_estadisticas             # después de cargar datos
-uv run python manage.py agrupar_productos [--dry-run]      # después de cargar datos
+uv run python manage.py agrupar_productos --dry-run        # solo diagnóstico: agrupa el scraper (BE-072); sin --dry-run pisa sus grupos
 docker compose up -d                                       # django_app + nginx (ver docs/infraestructura.md)
 ```
 

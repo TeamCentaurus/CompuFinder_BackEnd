@@ -199,7 +199,7 @@ El compose de la app completa vive en el repo meta: `../compufinder-workspace/de
 ## Cierre del pipeline y `PIPELINE_SECRET` (BE-064)
 
 `POST /api/v1/internal/scrape-runs/<id>/close/` (header `x-pipeline-secret`) corre `refrescar_estadisticas` →
-`agrupar_productos` → `finished_at` dentro de la petición, así que puede tardar minutos. Para no subir el timeout del
+`finished_at` dentro de la petición, así que puede tardar minutos. Para no subir el timeout del
 servicio público, el compose tiene un servicio aparte, **`django-internal`**: misma imagen y variables que `django`, sin
 puertos ni nginx delante, 1 worker y `GUNICORN_TIMEOUT=900` (`config/gunicorn/conf.py` lee `GUNICORN_TIMEOUT`, default
 30, y `GUNICORN_WORKERS`, default 4). El scraper lo llama en `http://django-internal:8000/api/v1/internal`.

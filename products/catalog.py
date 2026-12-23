@@ -11,6 +11,7 @@ from django.conf import settings
 from django.db.models import (
     BooleanField,
     Case,
+    CharField,
     Count,
     DecimalField,
     ExpressionWrapper,
@@ -18,17 +19,24 @@ from django.db.models import (
     FloatField,
     Func,
     OuterRef,
+    Q,
     Subquery,
     Value,
     When,
 )
-from django.db.models.functions import Coalesce, Lower
+from django.db.models.functions import Coalesce, Lower, Round
 from rest_framework.filters import OrderingFilter
 
 from .models import Product
 
 # R3 (products-list-v2, D2): vigente si se vio a menos de 20 h del último scrape de su tienda.
 CURRENT_WINDOW = timedelta(hours=20)
+
+# filtros-home R2: los mismos valores que `VERDICT_THRESHOLD_PCT` y `MIN_HISTORY_DAYS` de `lib/price-verdict.ts`
+# (frontend). Cambiarlos exige cambiar los dos lados en la misma feature.
+VERDICT_THRESHOLD_PCT = 5
+MIN_HISTORY_DAYS = 7
+PRICE_VERDICTS = ('best', 'low', 'mid', 'high', 'none')
 
 
 class Unaccent(Func):
@@ -102,7 +110,7 @@ def catalog_queryset():
                     stats__stats_currency='USD',
                     price_usd__lte=F('stats__price_min_90d_usd'),
                     stats__price_max_90d_usd__gt=F('stats__price_min_90d_usd'),
-                    stats__price_days_90d__gte=7,
+                    stats__price_days_90d__gte=MIN_HISTORY_DAYS,
                     then=Value(True),
                 ),
                 When(
@@ -110,7 +118,7 @@ def catalog_queryset():
                     stats__stats_currency='PEN',
                     price_pen__lte=F('stats__price_min_90d_pen'),
                     stats__price_max_90d_pen__gt=F('stats__price_min_90d_pen'),
-                    stats__price_days_90d__gte=7,
+                    stats__price_days_90d__gte=MIN_HISTORY_DAYS,
                     then=Value(True),
                 ),
                 default=Value(False),
@@ -124,6 +132,63 @@ def catalog_queryset():
             )
         )
     )
+
+
+def with_price_verdict(queryset):
+    """
+    Anota `verdict` (filtros-home R1, B-90): la fórmula de `lib/price-verdict.ts`, en la moneda de estadística de la
+    tienda. `queryset` es el de `catalog_queryset()`. `numeric` de PostgreSQL redondea la mitad lejos de cero.
+    """
+
+    def in_stats_currency(usd, pen):
+        return Case(
+            When(stats__stats_currency='USD', then=F(usd)),
+            When(stats__stats_currency='PEN', then=F(pen)),
+            default=None,
+            output_field=DecimalField(max_digits=10, decimal_places=2),
+        )
+
+    queryset = queryset.annotate(
+        verdict_price=in_stats_currency('price_usd', 'price_pen'),
+        verdict_min=in_stats_currency('stats__price_min_90d_usd', 'stats__price_min_90d_pen'),
+        verdict_max=in_stats_currency('stats__price_max_90d_usd', 'stats__price_max_90d_pen'),
+        verdict_avg=in_stats_currency('stats__price_avg_90d_usd', 'stats__price_avg_90d_pen'),
+    ).annotate(
+        verdict_pct=Case(
+            When(verdict_avg__gt=0, then=Round(ExpressionWrapper(
+                (F('verdict_price') - F('verdict_avg')) * 100 / F('verdict_avg'),
+                output_field=DecimalField(),
+            ))),
+            default=None,
+            output_field=DecimalField(),
+        ),
+    )
+    # Con un dato nulo (sin estadísticas) ninguna comparación se cumple y queda `none`.
+    has_base = Q(is_current=True, verdict_max__gt=F('verdict_min'), stats__price_days_90d__gte=MIN_HISTORY_DAYS,
+                 verdict_avg__gt=0)
+    return queryset.annotate(verdict=Case(
+        When(has_base & Q(verdict_price__lte=F('verdict_min')), then=Value('best')),
+        When(has_base & Q(verdict_pct__lte=-VERDICT_THRESHOLD_PCT), then=Value('low')),
+        When(has_base & Q(verdict_pct__gte=VERDICT_THRESHOLD_PCT), then=Value('high')),
+        When(has_base, then=Value('mid')),
+        default=Value('none'),
+        output_field=CharField(),
+    ))
+
+
+def best_offer_condition():
+    """
+    filtros-home R4 (B-92): la oferta vigente, con stock y más barata en US$ (empate: menor `code`) de cada grupo;
+    sin grupo, cualquier oferta vigente con stock. Se calcula sobre todas las ofertas, no sobre las ya filtradas (R5).
+    """
+    best_of_each_group = (
+        with_is_current(Product.objects.filter(group__isnull=False, stock__gt=0))
+        .filter(is_current=True)
+        .order_by('group_id', 'price_usd', 'code')
+        .distinct('group_id')
+        .values('code')
+    )
+    return Q(group__isnull=True, in_stock=True) | Q(code__in=best_of_each_group)
 
 
 def offer_ordering():

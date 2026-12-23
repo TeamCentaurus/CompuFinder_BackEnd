@@ -5,11 +5,11 @@ from products.pipeline import RunInProgress, RunNotClosable, RunNotFound, close_
 
 class Command(BaseCommand):
     """
-    Cierra una corrida del scraper (spec carga-scraper R10, B5): refrescar_estadisticas → agrupar_productos →
-    `finished_at = now()`. Si un paso falla, `finished_at` queda nulo y el comando termina con error.
+    Cierra una corrida del scraper (spec carga-scraper R10, B5): refrescar_estadisticas →
+    `finished_at = now()`. Si el refresco falla, `finished_at` queda nulo y el comando termina con error.
     """
 
-    help = "Cierra el pipeline de una corrida (estadísticas, agrupado y finished_at)."
+    help = "Cierra el pipeline de una corrida (estadísticas y finished_at)."
 
     def add_arguments(self, parser):
         parser.add_argument('run_id', type=int)

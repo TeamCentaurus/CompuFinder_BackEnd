@@ -15,7 +15,8 @@ admin.site.register(Price)
 class ProductAdmin(admin.ModelAdmin):
     """
     Corrección manual del agrupado (spec producto-agrupado R8): cambiar `group` a mano fija el producto
-    (`group_locked = true`) y `agrupar_productos` deja de tocarlo. "Liberar" devuelve el producto al comando.
+    (`group_locked = true`, `group_source = 'manual'`) y el scraper deja de moverlo. "Liberar" lo devuelve al scraper
+    (`homologar` reevalúa toda oferta no fijada) y borra `group_source` (homologacion-productos R12).
     """
     list_display = ('code', 'name', 'company', 'brand', 'price_pen', 'group', 'group_locked', 'group_source')
     list_filter = ('company', 'group_locked', 'group_source', 'category')
@@ -29,13 +30,13 @@ class ProductAdmin(admin.ModelAdmin):
             obj.group_source = 'manual'  # homologacion-productos D2
         super().save_model(request, obj, form, change)
 
-    @admin.action(description='Separar de su grupo y fijar (el comando no lo vuelve a agrupar)')
+    @admin.action(description='Separar de su grupo y fijar (el scraper no lo vuelve a agrupar)')
     def separar_y_fijar(self, request, queryset):
         queryset.update(group=None, group_locked=True, group_source='manual')
 
-    @admin.action(description='Liberar (el comando vuelve a decidir su grupo)')
+    @admin.action(description='Liberar (el scraper vuelve a decidir su grupo)')
     def liberar(self, request, queryset):
-        queryset.update(group_locked=False)
+        queryset.update(group_locked=False, group_source=None)
 
 
 class ProductInline(admin.TabularInline):

@@ -12,12 +12,16 @@ class Command(BaseCommand):
     """
     Agrupa ofertas de distintas tiendas por código de fabricante (spec producto-agrupado R2–R9).
 
+    Solo para uso manual: desde homologacion-productos R12 el agrupado lo hace el scraper (`homologar`) y el cierre de
+    corrida ya no llama a este comando. No correrlo mientras el scraper homologue: pisa los grupos `llm`.
+
     Idempotente: correrlo dos veces seguidas no cambia nada la segunda vez. No toca productos con
     `group_locked = true` (correcciones del admin). Informa los pares que no agrupó por la alarma de precio para
     revisarlos a mano.
     """
 
-    help = "Agrupa productos de distintas tiendas por código de fabricante (MPN)."
+    help = ("Agrupa productos de distintas tiendas por código de fabricante (MPN). Uso manual. ADVERTENCIA: no "
+            "correrlo mientras el scraper homologue, porque pisa los grupos `llm` (--dry-run no guarda nada).")
 
     def add_arguments(self, parser):
         parser.add_argument('--dry-run', action='store_true', help='Calcula y muestra los cambios sin guardarlos.')
