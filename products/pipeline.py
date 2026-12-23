@@ -28,14 +28,14 @@ class RunInProgress(Exception):
 
 def close_run(run_id):
     """
-    `refrescar_estadisticas` → `agrupar_productos` → `finished_at = now()`, en ese orden (R10).
+    `refrescar_estadisticas` → `finished_at = now()`, en ese orden (R10). El agrupado lo hace el scraper antes de
+    cerrar (homologacion-productos R12): aquí no se toca `group_id`.
 
     Un solo cierre a la vez: `pg_try_advisory_lock` de sesión; si otro proceso lo tiene, lanza `RunInProgress`.
 
-    Si un paso falla, la excepción sube y `finished_at` no se toca (B5): la corrida siguiente reintenta todo. Los pasos
-    ya aplicados **no se revierten** (p. ej. las estadísticas refrescadas quedan refrescadas). Cerrar una corrida ya
-    cerrada vuelve a correr los pasos y renueva `finished_at` (idempotente). La salida de los comandos se captura y,
-    si algo falla, va al log.
+    Si el refresco falla, la excepción sube y `finished_at` no se toca (B5): la corrida siguiente lo reintenta.
+    Cerrar una corrida ya cerrada vuelve a refrescar y renueva `finished_at` (idempotente). La salida del comando se captura y,
+    si falla, va al log.
     """
     with connection.cursor() as cursor:
         cursor.execute('SELECT pg_try_advisory_lock(%s)', [ADVISORY_LOCK_KEY])
@@ -51,9 +51,8 @@ def close_run(run_id):
         output = io.StringIO()
         try:
             call_command('refrescar_estadisticas', stdout=output)
-            call_command('agrupar_productos', stdout=output)
         except Exception:
-            logger.error('Cierre de la corrida %s falló; salida de los pasos:\n%s', run_id, output.getvalue())
+            logger.error('Cierre de la corrida %s falló; salida del refresco:\n%s', run_id, output.getvalue())
             raise
         run.finished_at = timezone.now()
         run.save(update_fields=['finished_at'])

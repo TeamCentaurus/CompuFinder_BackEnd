@@ -66,7 +66,8 @@ trabajo), copiarlo al volumen `pgbackups` o a un PostgreSQL desechable y correr
    `$C run --rm -e CONFIRM_OVERWRITE=yes backup restore.sh /backups/<db>-<fecha>.dump <DB_NAME>`
    (si la base no existe, se crea; con `--clean --if-exists` pisa las tablas del dump).
 3. Verificar (`restore-check.sh` ya muestra los conteos por tabla), levantar los servicios y correr
-   `refrescar_estadisticas` + `agrupar_productos` si el dump es anterior al último cierre de corrida.
+   `refrescar_estadisticas` si el dump es anterior al último cierre de corrida (los grupos vienen en el dump; no
+   correr `agrupar_productos`, que pisa los del scraper).
 4. **No** correr `migrate` antes de restaurar: el dump ya trae el esquema y `django_migrations`.
 
 ## Límites conocidos

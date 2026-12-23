@@ -83,8 +83,8 @@ class Product(models.Model):
     discount = models.DecimalField(decimal_places = 2, max_digits=10,null=True, blank=True)
     stock = models.IntegerField(null=True, blank=True)
     datetime_scraper = models.DateTimeField(null=True, blank=True)
-    # Modelo al que pertenece la oferta (spec producto-agrupado). Lo escribe `manage.py agrupar_productos` o el
-    # admin. Nullable y `group_locked` con default en la base: el upsert de Airflow no los envía ni los pisa.
+    # Modelo al que pertenece la oferta (spec producto-agrupado). Lo escribe el scraper (`homologar`) o el admin
+    # (y `manage.py agrupar_productos` en uso manual). Nullable y `group_locked` con default en la base: el upsert de Airflow no los envía ni los pisa.
     group = models.ForeignKey('products.ProductGroup', null=True, blank=True, on_delete=models.SET_NULL,
                               related_name='products')
     # Corrección manual (R8): el comando no toca productos fijados.

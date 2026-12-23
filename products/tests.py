@@ -1661,10 +1661,10 @@ class CerrarCorridaTests(PublicCatalogTestCase):
             call_command("cerrar_corrida", str(run.pk), stdout=StringIO())
 
         run.refresh_from_db()
-        self.assertEqual(calls, ["refrescar_estadisticas", "agrupar_productos"])
+        self.assertEqual(calls, ["refrescar_estadisticas"])  # homologacion R12
         self.assertIsNotNone(run.finished_at)
 
-    def test_cerrar_corrida_con_la_base_real_refresca_y_agrupa(self):
+    def test_cerrar_corrida_con_la_base_real_refresca_y_pone_finished_at(self):
         run = self.run_ok("partial")
 
         call_command("cerrar_corrida", str(run.pk), stdout=StringIO())
@@ -1677,11 +1677,7 @@ class CerrarCorridaTests(PublicCatalogTestCase):
     def test_b5_si_un_paso_falla_finished_at_queda_nulo(self):
         run = self.run_ok()
 
-        def fail_on_grouping(name, **kwargs):
-            if name == "agrupar_productos":
-                raise RuntimeError("boom")
-
-        with mock.patch("products.pipeline.call_command", side_effect=fail_on_grouping):
+        with mock.patch("products.pipeline.call_command", side_effect=RuntimeError("boom")):
             with self.assertRaises(RuntimeError):
                 call_command("cerrar_corrida", str(run.pk), stdout=StringIO())
 
@@ -1943,6 +1939,31 @@ class Be071HomologacionTests(ProductoAgrupadoTestCase):
 
         product = Product.objects.get(code="C1")
         self.assertEqual((product.group_locked, product.group_source), (True, "manual"))
+
+    def test_r12_accion_liberar_borra_group_source(self):
+        admin_user = User.objects.create_superuser("admin5", "a@a.a", "x")
+        self.client.force_login(admin_user)
+        self.product("C1", company=self.cyc, brand=self.wd, category=self.ssd)
+        group = ProductGroup.objects.create(brand=self.wd, category=self.ssd)
+        Product.objects.filter(code="C1").update(group=group, group_locked=True, group_source="manual")
+
+        self.client.post(reverse("admin:products_product_changelist"),
+                         {"action": "liberar", "_selected_action": ["C1"]})
+
+        product = Product.objects.get(code="C1")
+        self.assertEqual((product.group_id, product.group_locked, product.group_source), (group.pk, False, None))
+
+    def test_r12_cerrar_corrida_no_toca_los_grupos_del_scraper(self):
+        # `agrupar_productos` disolvería este grupo: sin MPN y con una sola oferta.
+        self.product("C1", company=self.cyc, brand=self.wd, category=self.ssd)
+        group = ProductGroup.objects.create(brand=self.wd, category=self.ssd)
+        Product.objects.filter(code="C1").update(group=group, group_source="llm")
+        run = ScrapeRun.objects.create(started_at=utc(18), status="ok")
+
+        call_command("cerrar_corrida", str(run.pk), stdout=StringIO())
+
+        product = Product.objects.get(code="C1")
+        self.assertEqual((product.group_id, product.group_source), (group.pk, "llm"))
 
     def test_d3_matchdecision_se_ve_en_el_admin(self):
         admin_user = User.objects.create_superuser("admin4", "a@a.a", "x")

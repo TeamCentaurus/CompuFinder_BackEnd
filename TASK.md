@@ -266,16 +266,23 @@ Todas sin `migrate` (migraciones `0011` y `0012` generadas y revisadas). Hecho 2
 - [ ] **BE-070** Workflow de GitHub Actions: tests, build y push de la imagen de Django a ECR con OIDC (R1).
   - Spec: `despliegue-beta.md`. Espera la cuenta AWS (A6, A13).
   - Done when: al mergear a `main` queda en ECR la imagen etiquetada con el SHA.
-- [ ] **BE-072** Retirar `agrupar_productos` del cierre de corrida (R12).
-  - Spec: `homologacion-productos.md`. Solo cuando SC-050 corra en producción.
+  - 2026-12-22 (sin commitear): `.github/workflows/ci.yml` (tests en cada PR; `compufinder-django` y
+    `compufinder-backup` a ECR en `main`; un release solo re-etiqueta la imagen de ese SHA, ADR 0015). Publicar se salta mientras falte la variable del repo
+    `AWS_REGION` (`AWS_ROLE_ARN` es un secret: el repo es público). Pendiente: cuenta AWS y verificar la primera publicación.
+- [x] **BE-072** Retirar `agrupar_productos` del cierre de corrida (R12).
+  - Spec: `homologacion-productos.md`. Sale en el mismo lote que SC-050: no desplegar uno sin el otro.
   - Done when: el cierre de corrida no corre el comando; el admin de grupos sigue igual.
+  - Hecho 2026-12-22 (sin commitear): el cierre queda en `refrescar_estadisticas` → `finished_at`; "Liberar" pone
+    `group_source = NULL`; el comando se conserva para uso manual con advertencia.
 - [x] **BE-073** Columna `products_productgroup.name` varchar(200) NULL sin default (D7, opción b); editable y buscable en el admin.
   - Spec: `homologacion-productos.md` (D7, tarea 2b). Sin cambios de API. La escribe el scraper al crear el grupo (SC-050/051).
   - Done when: `check`, `test` y `makemigrations --check` verdes.
   - Hecho 2026-12-21 (sin commitear, sin `migrate`): migración `0013_productgroup_name`, tests `products/test_grupo_nombre.py`.
-- [ ] **BE-074** Filtro `price_verdict` en la lista de productos, con la fórmula y el umbral de `lib/price-verdict.ts` del front.
-  - Spec: `../compufinder-workspace/specs/frontend/home.md` (H6, H7). **Espera spec aprobada** (hoy `borrador`); falta su fila B.
-  - Done when: spec aprobada, filtro con tests y fila del contrato con su nombre real.
+- [x] **BE-074** Filtros del home en `products-list`: `price_verdict` (B-90), `price_drop_min_pct` (B-91) y `best_offer` (B-92).
+  - Spec: `../compufinder-workspace/specs/backend/filtros-home.md` (aprobada 2026-12-21). Sin campos ni migraciones.
+  - Done when: E1–E7 y B1–B6 con test, `check`/`test`/`makemigrations --check` verdes y filas B-90 a B-92 del contrato.
+  - Hecho 2026-12-22 (sin commitear): `with_price_verdict` y `best_offer_condition` en `products/catalog.py`;
+    tests `products/test_filtros_home.py`.
 - [x] **BE-075** `product_count` de `category-list`, `brand-list` y `company-list` cuenta solo productos vigentes (B-04, B-05, B-06).
   - Spec: `catalogo-acceso-y-taxonomia.md` (R7, D4: con o sin stock); vigente = `products-list-v2.md` R3.
   - Done when: el conteo coincide con `products-list`, los de 0 siguen saliendo, una sola consulta, `check`/`test` verdes.
