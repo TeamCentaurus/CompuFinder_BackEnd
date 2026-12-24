@@ -55,6 +55,9 @@ v2) → `producto-agrupado` (reusa la forma de oferta de v2).
   - 2026-12-12 (dueño): `.env` actualizado y la VM de GCP apagada; el proyecto deja GCP/Terraform y pasa a AWS
     (Amplify). Falta confirmar: (1) que la contraseña vieja no se reutilice en AWS ni en Airflow; (2) revocar en GCP
     la clave de cuenta de servicio (`scp-compufinder-*.json`), que además está dentro de imágenes Docker viejas.
+  - 2026-12-23 (dueño): la VM de GCP ya no existe y GCP queda descartado; se elimina `terraform/`. Revocar la clave de
+    GCP deja de ser un pendiente (decisión del dueño). Falta: (1) que la contraseña vieja no se reutilice; (2) limpiar
+    el historial de git.
 
 - [x] **BE-002** Quitar `makemigrations` del arranque del contenedor
   - Ref: `start-django.sh`. Generar migraciones en producción crea archivos que no están en git y pueden divergir.
