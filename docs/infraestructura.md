@@ -1,5 +1,7 @@
 # Infraestructura del backend
 
+> 🗑️ **2026-12-23:** la VM de GCP ya no existe y `terraform/` se eliminó del repo. Lo que sigue sobre GCP es historia.
+>
 > ⚠️ **Obsoleto en lo que respecta a GCP y Terraform** (2026-12-16): el deploy pasa a `docker compose` en local y
 > después a AWS (ADR 0011 en `../compufinder-workspace/docs/adr/`). Siguen vigentes los objetivos de red y seguridad
 > (§3–§6: Django sin puerto público, sin CORS, admin por túnel). Donde dice Airflow, el objetivo es el scraper nuevo
